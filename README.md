@@ -17,6 +17,7 @@
 - [Invoices](#invoices)
 - [Usage-based billing](#usage-based-billing)
 - [Handling failed payments](#handling-failed-payments)
+- [Syncing customer details](#syncing-customer-details)
 - [Testing](#testing)
 - [Differences from PHP Cashier](#differences-from-php-cashier)
 
@@ -101,7 +102,9 @@ Application::configure()
 
 `ignore_routes()` skips the webhook route, `keep_incomplete_subscriptions_active()` treats incomplete subscriptions as active, and `webhook_events` lists the events `cashier:webhook` subscribes to.
 
-Money amounts, such as `invoice.total()`, are formatted the way the `en` locale formats them (`$1,234.56`, `€10.00`, `¥1,000`). For other locales, register your own formatter:
+`CASHIER_PAYMENT_NOTIFICATION` turns on the payment confirmation email (see [Handling failed payments](#handling-failed-payments)), `CASHIER_LOGGER` names the channel Stripe API errors are logged under (as `error` events on the `laravel_cashier::stripe` target), and `CASHIER_PAPER` (`letter`, `legal`, or `A4`) sets the invoice PDF's paper size.
+
+Money amounts, such as `invoice.total()`, are formatted in `CASHIER_CURRENCY_LOCALE` with Unicode CLDR data through [ICU4X](https://github.com/unicode-org/icu4x), as PHP's `intl` extension does: `$1,234.56` in `en`, `1.234,56 €` in `de`, `1 234,56 ₽` in `ru`. This is the default `intl` feature; without it, every locale formats like `en`. To format amounts yourself:
 
 ```rust
 laravel_cashier::Cashier::format_currency_using(|amount, currency, locale| {
@@ -267,7 +270,22 @@ laravel cashier:webhook --url "https://example.com/stripe/webhook" --disabled
 
 When `STRIPE_WEBHOOK_SECRET` is set, Cashier verifies the `Stripe-Signature` header of every webhook, with `STRIPE_WEBHOOK_TOLERANCE` seconds of tolerance, and rejects invalid requests with `403`. Cashier keeps subscriptions and customers in sync on `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, `customer.updated`, `customer.deleted`, `payment_method.automatically_updated`, and `invoice.payment_succeeded`.
 
-Every webhook dispatches `WebhookReceived`, and the ones Cashier handles also dispatch `WebhookHandled`. Listen for them to handle other events:
+While a webhook is handled, Cashier retries failed Stripe requests up to three times, as PHP Cashier's webhook controller does.
+
+To handle more events, or replace Cashier's handling of one, register a handler on the provider, the counterpart of adding a `handleInvoicePaid` method to a `WebhookController` subclass. Cashier dispatches `WebhookHandled` after it and responds with `Webhook Handled`. `new_subscription_type_using` is the counterpart of overriding `newSubscriptionType`:
+
+```rust
+providers.add(
+    CashierServiceProvider::<User>::new()
+        .handle_webhook("invoice.paid", |payload| async move {
+            // ...
+            Ok(())
+        })
+        .new_subscription_type_using(|payload| "default".into()),
+);
+```
+
+Every webhook dispatches `WebhookReceived`, and the ones Cashier handles also dispatch `WebhookHandled`. You may also listen for them:
 
 ```rust
 use laravel::event::{Event, listener};
@@ -335,7 +353,41 @@ user.tab("Setup fee", Some(1000), json!({})).await?;
 user.invoice(json!({})).await?;
 
 let total = invoice.total();
-let pdf = &invoice.as_stripe_invoice()["invoice_pdf"];
+let taxes = invoice.taxes().await?;
+
+let page = user.cursor_paginate_invoices(15, json!({}), "cursor", cursor.as_deref()).await?;
+```
+
+### Invoice PDFs
+
+Enable the `pdf` feature to render invoices as PDFs, like PHP Cashier's Dompdf renderer:
+
+```shell
+cargo add laravel-cashier --features pdf
+```
+
+```rust
+pub async fn download(Authenticated(user): Authenticated<User>, Params(id): Params<String>) -> laravel::Result<Response> {
+    user.download_invoice(&id, json!({
+        "vendor": "Your Company",
+        "product": "Your Product",
+        "street": "Main Str. 1",
+        "location": "2000 Antwerp, Belgium",
+        "phone": "+32 499 00 00 00",
+        "email": "info@example.com",
+        "url": "https://example.com",
+        "vendor_vat": "BE123456789",
+    }), None).await
+}
+
+let html = invoice.view(json!({ "vendor": "Your Company" })).await?;
+let pdf = invoice.pdf(json!({})).await?;
+```
+
+The receipt is the `cashier::invoice` view: override it at `resources/views/vendor/cashier/invoice.html`. PDFs are rendered with [printpdf](https://crates.io/crates/printpdf), a pure-Rust HTML and CSS engine, with its built-in fonts unless you embed others with `PrintPdfInvoiceRenderer::new().with_font(..)`. To render PDFs another way, register your own `InvoiceRenderer`:
+
+```rust
+app.instance_as::<dyn laravel_cashier::InvoiceRenderer>(Arc::new(MyRenderer));
 ```
 
 ## Usage-based billing
@@ -357,11 +409,23 @@ match user.new_subscription("default", "price_monthly").create("pm_...").await {
     Ok(subscription) => { /* ... */ }
     Err(error) => {
         if let Some(incomplete) = error.downcast_ref::<IncompletePayment>() {
-            let payment_intent = incomplete.payment.id();
-            // Let the customer confirm the payment with Stripe.js...
+            let url = format!("/stripe/payment/{}?redirect=/billing", incomplete.payment.id());
+            return Ok(Redirect::to(url));
         }
     }
 }
+```
+
+Cashier's payment page, `/stripe/payment/{id}`, lets the customer confirm the payment with Stripe.js and returns to `redirect`. It renders the `cashier::payment` view, so your application needs Laravel's views (the `minijinja` feature of `laravel-rust`, on by default), and `STRIPE_KEY` set.
+
+To email customers whose off-session payments need confirmation, set `CASHIER_PAYMENT_NOTIFICATION=true`, implement `ReceivesMail` for your model, and register the provider with `with_payment_notifications()`. Cashier then queues the `ConfirmPayment` notification on the `invoice.payment_action_required` webhook. Pass your own function to `with_payment_notifications_using` to send something else.
+
+## Syncing customer details
+
+To send name and email changes to Stripe whenever the model is updated, like PHP's `SyncCustomerDetails`:
+
+```rust
+providers.add(CashierServiceProvider::<User>::new().sync_customer_details());
 ```
 
 ## Testing
@@ -383,13 +447,13 @@ The public API mirrors PHP Cashier's with Rust naming. Where PHP passes option a
 
 Per-call options that PHP keeps on the subscription, such as `noProrate()`, start a `SubscriptionChanges`: `subscription.no_prorate().swap(..)`. The billable model of a subscription is loaded with `subscription.owner::<User>()`.
 
-These parts of PHP Cashier aren't ported:
+What doesn't carry over from PHP:
 
-- Invoice PDFs (`downloadInvoice`, `Invoice::view`, `pdf`, `download`) and the Dompdf renderer. Stripe's own PDF is at `invoice.as_stripe_invoice()["invoice_pdf"]`.
-- The payment confirmation page (`/stripe/payment/{id}`), its view, and the `ConfirmPayment` notification sent on `invoice.payment_action_required`.
-- `SyncCustomerDetails`, the logger setting, and cursor-paginated invoices.
-- `Invoice::tab`, `Invoice::tabPrice`, the invoice `taxes()` list, and `CustomerBalanceTransaction` (balance transactions are returned as Stripe objects).
-- Custom subscription and subscription item models, and extending the webhook controller (listen for `WebhookReceived` instead).
+- Custom subscription and subscription item models (`useSubscriptionModel`, `useSubscriptionItemModel`): `Subscription` and `SubscriptionItem` are concrete models that every API returns. Add your own methods with an extension trait.
+- `CASHIER_LOGGER` can't route messages to one log channel: Laravel Rust writes every event to every configured channel, so the channel's name is a field of the event.
+- `CASHIER_REMOTE_ENABLED` is read, but printpdf doesn't load remote resources.
+- `cursor_paginate_invoices` takes the cursor as an argument instead of reading it from the current request.
+- `SyncCustomerDetails` and `ConfirmPayment` aren't queued jobs: the listener runs when the model is updated, and the notification is queued with `notification::queue`.
 
 ## License
 

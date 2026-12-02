@@ -68,6 +68,27 @@ pub struct CashierConfig {
     /// Whether Stripe Tax calculates taxes for new subscriptions, invoices, and Checkout sessions.
     #[section(default = false)]
     pub calculates_taxes: bool,
+
+    /// Whether the `invoice.payment_action_required` webhook notifies the customer, PHP's
+    /// `payment_notification`. Any value other than an empty one, `false`, or `0` turns it on;
+    /// the provider's [`with_payment_notifications`](crate::CashierServiceProvider::with_payment_notifications)
+    /// says how to notify.
+    #[env("CASHIER_PAYMENT_NOTIFICATION")]
+    pub payment_notification: Option<String>,
+
+    /// The log channel that Stripe API errors are reported under, PHP's `logger`. When it's set,
+    /// each failed request is logged at the `error` level on the `laravel_cashier::stripe` target
+    /// with a `channel` field.
+    #[env("CASHIER_LOGGER")]
+    pub logger: Option<String>,
+
+    /// The paper size of invoice PDFs: `letter`, `legal`, or `A4`.
+    #[env("CASHIER_PAPER", default = "letter")]
+    pub paper: String,
+
+    /// Whether invoice PDFs may load remote resources, PHP's `remote_enabled`.
+    #[env("CASHIER_REMOTE_ENABLED", default = false)]
+    pub remote_enabled: bool,
 }
 
 impl CashierConfig {
@@ -95,6 +116,22 @@ impl CashierConfig {
         self
     }
 
+    /// Whether the payment notification is turned on.
+    pub fn sends_payment_notifications(&self) -> bool {
+        self.payment_notification
+            .as_deref()
+            .is_some_and(|value| !matches!(value.trim(), "" | "false" | "0" | "null"))
+    }
+
+    /// The URI of the payment page for a PaymentIntent, such as `/stripe/payment/pi_123`.
+    pub fn payment_path(&self, id: &str) -> String {
+        format!(
+            "/{}/payment/{}",
+            self.path.trim_matches('/'),
+            crate::stripe::segment(id)
+        )
+    }
+
     /// The webhook route's URI, such as `/stripe/webhook`.
     pub fn webhook_path(&self) -> String {
         format!("/{}/webhook", self.path.trim_matches('/'))
@@ -120,6 +157,10 @@ impl fmt::Debug for CashierConfig {
             .field("deactivate_past_due", &self.deactivate_past_due)
             .field("deactivate_incomplete", &self.deactivate_incomplete)
             .field("calculates_taxes", &self.calculates_taxes)
+            .field("payment_notification", &self.payment_notification)
+            .field("logger", &self.logger)
+            .field("paper", &self.paper)
+            .field("remote_enabled", &self.remote_enabled)
             .finish()
     }
 }

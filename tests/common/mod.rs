@@ -2,7 +2,9 @@
 
 use laravel::db;
 use laravel::foundation::ApplicationBuilder;
+use laravel::mail::Address;
 use laravel::model::{create, model};
+use laravel::notification::ReceivesMail;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use laravel_cashier::CashierServiceProvider;
@@ -24,7 +26,17 @@ pub struct User {
 
 laravel_cashier::billable!(User);
 
+impl ReceivesMail for User {
+    fn mail_address(&self) -> Option<Address> {
+        Some(Address::new(&self.email))
+    }
+}
+
 pub fn configure() -> ApplicationBuilder {
+    configure_with(CashierServiceProvider::<User>::new())
+}
+
+pub fn configure_with(provider: CashierServiceProvider<User>) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
@@ -34,8 +46,8 @@ pub fn configure() -> ApplicationBuilder {
             ("STRIPE_API_BASE", "https://api.stripe.com"),
             ("STRIPE_WEBHOOK_SECRET", ""),
         ])
-        .with_providers(|providers| {
-            providers.add(CashierServiceProvider::<User>::new());
+        .with_providers(move |providers| {
+            providers.add(provider);
         })
         .with_migrations(db::migrations!("tests/fixtures/migrations"))
         .refresh_database()

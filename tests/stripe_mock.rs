@@ -218,6 +218,10 @@ async fn checkout_charges_and_refunds() -> laravel::Result<()> {
         let found = user.find_payment(payment.id()).await?;
         assert!(found.is_some());
 
+        let page = app.get(format!("/stripe/payment/{}", payment.id())).await;
+        page.assert_ok();
+        page.assert_see("js.stripe.com");
+
         let refund = user.refund(payment.id(), json!({})).await?;
         assert!(refund["id"].as_str().is_some_and(|id| id.starts_with("re_")));
 
@@ -241,6 +245,13 @@ async fn invoices_and_usage_billing() -> laravel::Result<()> {
         assert_eq!(invoice.owner_stripe_id(), FIXTURE_CUSTOMER);
         let _ = invoice.total();
         let _ = invoice.invoice_line_items(json!({})).await?;
+        let _ = invoice.taxes().await?;
+        let html = invoice.view(json!({ "vendor": "Rivervo" })).await?;
+        assert!(html.contains("Rivervo"));
+        #[cfg(feature = "pdf")]
+        assert!(invoice.pdf(json!({})).await?.starts_with(b"%PDF"));
+        let page = user.cursor_paginate_invoices(1, json!({}), "cursor", None).await?;
+        assert_eq!(page.items().len(), 1);
 
         let upcoming = user
             .upcoming_invoice(json!({ "subscription": "sub_123" }))

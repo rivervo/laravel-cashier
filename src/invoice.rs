@@ -4,11 +4,15 @@ use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::billable::Billable;
 use crate::errors::{IncompletePayment, InvalidInvoice, StripeError};
+use crate::invoice_payment::InvoicePayment;
+use crate::line_item::InvoiceLineItem;
 use crate::payment::Payment;
 use crate::promotion::Discount;
 use crate::stripe::{merge, segment};
 use crate::subscription::{Subscription, is_invalid_request, unix_field};
+use crate::tax::{Tax, tax_rate};
 use crate::{Cashier, config, id_of, text};
 
 /// A Stripe invoice of the billable model's customer.
@@ -246,7 +250,13 @@ impl Invoice {
 
         Ok(lines["data"]
             .as_array()
-            .map(|lines| lines.iter().cloned().map(InvoiceLineItem::new).collect())
+            .map(|lines| {
+                lines
+                    .iter()
+                    .cloned()
+                    .map(|line| InvoiceLineItem::of_invoice(&self.invoice, line))
+                    .collect()
+            })
             .unwrap_or_default())
     }
 
@@ -347,7 +357,7 @@ impl Invoice {
     }
 
     /// The invoice's payments, loaded from Stripe.
-    pub async fn payments(&self) -> laravel::Result<Vec<Value>> {
+    pub async fn payments(&self) -> laravel::Result<Vec<InvoicePayment>> {
         invoice_payments(json!({ "invoice": self.id() })).await
     }
 
@@ -412,6 +422,90 @@ impl Invoice {
         text(&self.invoice, "customer_tax_exempt") == Some("reverse")
     }
 
+    /// Whether any of the invoice's lines has taxes.
+    pub async fn has_tax(&self) -> laravel::Result<bool> {
+        let lines = self.invoice_line_items(json!({})).await?;
+        Ok(lines
+            .iter()
+            .filter(|line| line.is_invoice_item() || line.is_subscription())
+            .any(InvoiceLineItem::has_tax_rates))
+    }
+
+    /// The invoice's taxes, with their tax rates.
+    pub async fn taxes(&self) -> laravel::Result<Vec<Tax>> {
+        let currency = text(&self.invoice, "currency").unwrap_or_default().to_owned();
+        let mut taxes = Vec::new();
+        for tax in self.invoice["total_taxes"].as_array().into_iter().flatten() {
+            let amount = tax["amount"].as_i64().unwrap_or_default();
+            let rate = if text(tax, "type") == Some("tax_rate_details") {
+                tax_rate(&tax["tax_rate_details"]).await
+            } else {
+                None
+            };
+            taxes.push(Tax::new(amount, currency.clone(), rate));
+        }
+        Ok(taxes)
+    }
+
+    /// Add a one-off item to this draft invoice for `owner`, the invoice's customer.
+    pub async fn tab<B: Billable>(
+        &mut self,
+        owner: &B,
+        description: &str,
+        amount: i64,
+        options: Value,
+    ) -> laravel::Result<Value> {
+        let options = merge(options, json!({ "invoice": self.id() }));
+        let item = owner.tab(description, Some(amount), options).await?;
+        self.refresh(&[]).await?;
+        Ok(item)
+    }
+
+    /// Add an item for a price to this draft invoice for `owner`, the invoice's customer.
+    pub async fn tab_price<B: Billable>(
+        &mut self,
+        owner: &B,
+        price: &str,
+        quantity: i64,
+        options: Value,
+    ) -> laravel::Result<Value> {
+        let options = merge(options, json!({ "invoice": self.id() }));
+        let item = owner.tab_price(price, quantity, options).await?;
+        self.refresh(&[]).await?;
+        Ok(item)
+    }
+
+    /// Render the invoice's receipt view, `cashier::invoice`, with extra data such as `vendor`,
+    /// `product`, `street`, `location`, `phone`, `email`, `url`, `vendor_vat`, `header`, `id`,
+    /// and `vat`, like PHP's `$invoice->view($data)`.
+    pub async fn view(&self, data: Value) -> laravel::Result<String> {
+        crate::receipt::render_view(self, data).await
+    }
+
+    /// Render the invoice as a PDF with the registered [`InvoiceRenderer`](crate::InvoiceRenderer).
+    pub async fn pdf(&self, data: Value) -> laravel::Result<Vec<u8>> {
+        crate::receipt::render_pdf(self, data).await
+    }
+
+    /// A download response of the invoice's PDF, named after `data["product"]` or the
+    /// application, and the invoice's month and year.
+    pub async fn download(&self, data: Value) -> laravel::Result<laravel::http::Response> {
+        let mut filename = match data.get("product").and_then(Value::as_str) {
+            Some(product) => product.to_owned(),
+            None => crate::receipt::slug(&laravel::config().app.name),
+        };
+        if let Some(date) = self.date() {
+            filename.push_str(&date.strftime("_%-m_%Y").to_string());
+        }
+        self.download_as(&filename, data).await
+    }
+
+    /// A download response of the invoice's PDF named `filename.pdf`.
+    pub async fn download_as(&self, filename: &str, data: Value) -> laravel::Result<laravel::http::Response> {
+        let pdf = self.pdf(data).await?;
+        Ok(crate::receipt::download_response(filename, pdf))
+    }
+
     /// The Stripe customer ID of the invoice's owner.
     pub fn owner_stripe_id(&self) -> &str {
         &self.owner
@@ -429,86 +523,6 @@ impl std::ops::Index<&str> for Invoice {
     /// A field of the invoice, like PHP's `$invoice->number`.
     fn index(&self, key: &str) -> &Value {
         &self.invoice[key]
-    }
-}
-
-/// A line of an invoice.
-#[derive(Debug, Clone, Serialize)]
-#[serde(transparent)]
-pub struct InvoiceLineItem {
-    item: Value,
-}
-
-impl InvoiceLineItem {
-    /// Wrap a Stripe invoice line item.
-    pub fn new(item: Value) -> Self {
-        Self { item }
-    }
-
-    /// The formatted amount.
-    pub fn total(&self) -> String {
-        Cashier::format_amount(self.raw_total(), text(&self.item, "currency"), None)
-    }
-
-    /// The amount.
-    pub fn raw_total(&self) -> i64 {
-        self.item["amount"].as_i64().unwrap_or_default()
-    }
-
-    /// The line's description.
-    pub fn description(&self) -> Option<&str> {
-        text(&self.item, "description")
-    }
-
-    /// The line's quantity.
-    pub fn quantity(&self) -> Option<i64> {
-        self.item["quantity"].as_i64()
-    }
-
-    /// Whether the line has a billing period.
-    pub fn has_period(&self) -> bool {
-        self.item["period"].is_object()
-    }
-
-    /// The start of the line's period.
-    pub fn period_start(&self) -> Option<Timestamp> {
-        unix_field(&self.item["period"], "start")
-    }
-
-    /// The end of the line's period.
-    pub fn period_end(&self) -> Option<Timestamp> {
-        unix_field(&self.item["period"], "end")
-    }
-
-    /// Whether the line's period starts and ends at the same time.
-    pub fn period_start_and_end_are_equal(&self) -> bool {
-        self.has_period() && self.item["period"]["start"] == self.item["period"]["end"]
-    }
-
-    /// Whether the line is for a subscription.
-    pub fn is_subscription(&self) -> bool {
-        matches!(
-            text(&self.item["parent"], "type"),
-            Some("subscription_details" | "subscription_item_details")
-        )
-    }
-
-    /// Whether the line is for a one-off invoice item.
-    pub fn is_invoice_item(&self) -> bool {
-        text(&self.item["parent"], "type") == Some("invoice_item_details")
-    }
-
-    /// The Stripe line item.
-    pub fn as_stripe_invoice_line_item(&self) -> &Value {
-        &self.item
-    }
-}
-
-impl std::ops::Index<&str> for InvoiceLineItem {
-    type Output = Value;
-
-    fn index(&self, key: &str) -> &Value {
-        &self.item[key]
     }
 }
 
@@ -686,7 +700,23 @@ pub(crate) async fn invoice_customer(customer: &str, options: Value) -> laravel:
 }
 
 /// List invoice payments.
-pub(crate) async fn invoice_payments(params: Value) -> laravel::Result<Vec<Value>> {
+pub(crate) async fn invoice_payments(params: Value) -> laravel::Result<Vec<InvoicePayment>> {
     let payments = Cashier::stripe().get("/v1/invoice_payments", params).await?;
-    Ok(payments["data"].as_array().cloned().unwrap_or_default())
+    Ok(payments["data"]
+        .as_array()
+        .map(|payments| payments.iter().cloned().map(InvoicePayment::new).collect())
+        .unwrap_or_default())
+}
+
+/// Find one of the customer's invoices: `None` when Stripe doesn't have it, or
+/// [`InvalidInvoice`] when it belongs to another customer.
+pub(crate) async fn find_invoice(customer: &str, id: &str) -> laravel::Result<Option<Invoice>> {
+    match Cashier::stripe()
+        .get(&format!("/v1/invoices/{}", segment(id)), json!({}))
+        .await
+    {
+        Ok(invoice) => Invoice::new(customer, invoice).map(Some),
+        Err(error) if is_invalid_request(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
 }

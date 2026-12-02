@@ -4,6 +4,8 @@
 //! To react to other events, listen for [`WebhookReceived`] or [`WebhookHandled`] and read
 //! `event.payload["type"]`.
 
+use std::sync::Arc;
+
 use hmac::{Hmac, KeyInit, Mac};
 use laravel::container::Inject;
 use laravel::event::Event;
@@ -16,6 +18,7 @@ use sha2::Sha256;
 use crate::billable::{Billable, ColumnChanges, save_columns};
 use crate::config::config;
 use crate::errors::SignatureVerificationError;
+use crate::payment::Payment;
 use crate::stripe::segment;
 use crate::subscription::{Subscription, SubscriptionStatus, now, unix_field};
 use crate::subscription_item::SubscriptionItem;
@@ -65,14 +68,71 @@ pub(crate) enum Outcome {
     Missing,
 }
 
-type Process = fn(Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = laravel::Result<Outcome>> + Send>>;
+type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>;
+type Process = Arc<dyn Fn(Value) -> BoxFuture<laravel::Result<Outcome>> + Send + Sync>;
+
+/// A handler of a webhook event, registered with
+/// [`CashierServiceProvider::handle_webhook`](crate::CashierServiceProvider::handle_webhook).
+pub type WebhookHandler = Arc<dyn Fn(Value) -> BoxFuture<laravel::Result<()>> + Send + Sync>;
+
+/// Sends the payment confirmation notification to a billable model.
+pub(crate) type PaymentNotifier<B> = Arc<dyn Fn(B, Payment) -> BoxFuture<laravel::Result<()>> + Send + Sync>;
+
+/// How the provider extends Cashier's webhook handling, the counterpart of extending PHP's
+/// `WebhookController`.
+pub(crate) struct WebhookOptions<B> {
+    pub handlers: Vec<(String, WebhookHandler)>,
+    pub subscription_type: Option<fn(&Value) -> String>,
+    pub notifier: Option<PaymentNotifier<B>>,
+}
+
+impl<B> Clone for WebhookOptions<B> {
+    fn clone(&self) -> Self {
+        Self {
+            handlers: self.handlers.clone(),
+            subscription_type: self.subscription_type,
+            notifier: self.notifier.clone(),
+        }
+    }
+}
+
+impl<B> Default for WebhookOptions<B> {
+    fn default() -> Self {
+        Self {
+            handlers: Vec::new(),
+            subscription_type: None,
+            notifier: None,
+        }
+    }
+}
+
+impl<B> WebhookOptions<B> {
+    fn subscription_type(&self, payload: &Value) -> String {
+        let data = &payload["data"]["object"];
+        text(&data["metadata"], "type")
+            .or_else(|| text(&data["metadata"], "name"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| match self.subscription_type {
+                Some(resolve) => resolve(payload),
+                None => "default".to_owned(),
+            })
+    }
+}
 
 /// The webhook processing for the billable model the provider was registered with.
 #[doc(hidden)]
 pub struct WebhookProcessor(Process);
 
-pub(crate) fn processor<B: Billable>() -> WebhookProcessor {
-    WebhookProcessor(|payload| Box::pin(process::<B>(payload)))
+/// The network retries of the Stripe requests made while handling a webhook, like PHP's
+/// `setMaxNetworkRetries(3)` in the webhook controller.
+pub const WEBHOOK_NETWORK_RETRIES: u32 = 3;
+
+pub(crate) fn processor<B: Billable>(options: WebhookOptions<B>) -> WebhookProcessor {
+    let options = Arc::new(options);
+    WebhookProcessor(Arc::new(move |payload| {
+        let options = Arc::clone(&options);
+        Box::pin(async move { process::<B>(payload, &options).await })
+    }))
 }
 
 /// `POST /stripe/webhook`: handle a Stripe webhook.
@@ -172,7 +232,7 @@ pub fn signature_header(payload: &[u8], secret: &str, timestamp: i64) -> String 
 }
 
 /// Handle a webhook payload for the billable model `B`, dispatching the events.
-pub(crate) async fn process<B: Billable>(payload: Value) -> laravel::Result<Outcome> {
+pub(crate) async fn process<B: Billable>(payload: Value, options: &WebhookOptions<B>) -> laravel::Result<Outcome> {
     let kind = text(&payload, "type").unwrap_or_default().to_owned();
 
     WebhookReceived {
@@ -181,16 +241,23 @@ pub(crate) async fn process<B: Billable>(payload: Value) -> laravel::Result<Outc
     .dispatch()
     .await?;
 
-    let outcome = match kind.as_str() {
-        "customer.subscription.created" => subscription_created::<B>(&payload).await?,
-        "customer.subscription.updated" => subscription_updated::<B>(&payload).await?,
-        "customer.subscription.deleted" => subscription_deleted::<B>(&payload).await?,
-        "customer.updated" => customer_updated::<B>(&payload).await?,
-        "customer.deleted" => customer_deleted::<B>(&payload).await?,
-        "payment_method.automatically_updated" => payment_method_automatically_updated::<B>(&payload).await?,
-        "invoice.payment_action_required" => Outcome::Handled,
-        "invoice.payment_succeeded" => invoice_payment_succeeded::<B>(&payload).await?,
-        _ => return Ok(Outcome::Missing),
+    let custom = options
+        .handlers
+        .iter()
+        .find(|(event, _)| *event == kind)
+        .map(|(_, handler)| Arc::clone(handler));
+
+    let outcome = crate::stripe::with_network_retries(WEBHOOK_NETWORK_RETRIES, async {
+        if let Some(handler) = custom {
+            handler(payload.clone()).await?;
+            return Ok(Some(Outcome::Handled));
+        }
+        handle::<B>(&kind, &payload, options).await
+    })
+    .await?;
+
+    let Some(outcome) = outcome else {
+        return Ok(Outcome::Missing);
     };
 
     WebhookHandled { payload }.dispatch().await?;
@@ -198,15 +265,27 @@ pub(crate) async fn process<B: Billable>(payload: Value) -> laravel::Result<Outc
     Ok(outcome)
 }
 
-async fn user<B: Billable>(stripe_id: Option<&str>) -> laravel::Result<Option<B>> {
-    Cashier::find_billable::<B>(stripe_id).await
+async fn handle<B: Billable>(
+    kind: &str,
+    payload: &Value,
+    options: &WebhookOptions<B>,
+) -> laravel::Result<Option<Outcome>> {
+    let payload = payload.clone();
+    Ok(Some(match kind {
+        "customer.subscription.created" => subscription_created::<B>(&payload, options).await?,
+        "customer.subscription.updated" => subscription_updated::<B>(&payload, options).await?,
+        "customer.subscription.deleted" => subscription_deleted::<B>(&payload).await?,
+        "customer.updated" => customer_updated::<B>(&payload).await?,
+        "customer.deleted" => customer_deleted::<B>(&payload).await?,
+        "payment_method.automatically_updated" => payment_method_automatically_updated::<B>(&payload).await?,
+        "invoice.payment_action_required" => invoice_payment_action_required::<B>(&payload, options).await?,
+        "invoice.payment_succeeded" => invoice_payment_succeeded::<B>(&payload).await?,
+        _ => return Ok(None),
+    }))
 }
 
-fn subscription_type(data: &Value) -> String {
-    text(&data["metadata"], "type")
-        .or_else(|| text(&data["metadata"], "name"))
-        .unwrap_or("default")
-        .to_owned()
+async fn user<B: Billable>(stripe_id: Option<&str>) -> laravel::Result<Option<B>> {
+    Cashier::find_billable::<B>(stripe_id).await
 }
 
 fn single_price(data: &Value) -> (Option<String>, Option<i64>) {
@@ -220,7 +299,7 @@ fn single_price(data: &Value) -> (Option<String>, Option<i64>) {
     )
 }
 
-async fn subscription_created<B: Billable>(payload: &Value) -> laravel::Result<Outcome> {
+async fn subscription_created<B: Billable>(payload: &Value, options: &WebhookOptions<B>) -> laravel::Result<Outcome> {
     let data = &payload["data"]["object"];
     let Some(mut user) = user::<B>(id_of(&data["customer"])).await? else {
         return Ok(Outcome::Handled);
@@ -237,7 +316,7 @@ async fn subscription_created<B: Billable>(payload: &Value) -> laravel::Result<O
         let trial_ends_at = unix_field(data, "trial_end");
         let (stripe_price, quantity) = single_price(data);
         let stripe_status = text(data, "status").unwrap_or_default().to_owned();
-        let r#type = subscription_type(data);
+        let r#type = options.subscription_type(payload);
 
         let subscription = match Subscription::query()
             .filter(Subscription::user_id.eq(user_id) & Subscription::stripe_id.eq(&stripe_id))
@@ -290,7 +369,7 @@ async fn subscription_created<B: Billable>(payload: &Value) -> laravel::Result<O
     Ok(Outcome::Handled)
 }
 
-async fn subscription_updated<B: Billable>(payload: &Value) -> laravel::Result<Outcome> {
+async fn subscription_updated<B: Billable>(payload: &Value, options: &WebhookOptions<B>) -> laravel::Result<Outcome> {
     let data = &payload["data"]["object"];
     let Some(user) = user::<B>(id_of(&data["customer"])).await? else {
         return Ok(Outcome::Handled);
@@ -315,9 +394,10 @@ async fn subscription_updated<B: Billable>(payload: &Value) -> laravel::Result<O
         return Ok(Outcome::HandledEmpty);
     }
 
-    let r#type = existing
-        .as_ref()
-        .map_or_else(|| subscription_type(data), |subscription| subscription.r#type.clone());
+    let r#type = existing.as_ref().map_or_else(
+        || options.subscription_type(payload),
+        |subscription| subscription.r#type.clone(),
+    );
     let (stripe_price, quantity) = single_price(data);
 
     let mut trial_ends_at = existing.as_ref().and_then(|subscription| subscription.trial_ends_at);
@@ -463,6 +543,46 @@ fn invoice_is_on_session_checkout(payload: &Value) -> bool {
     let invoice = &payload["data"]["object"];
     truthy(&invoice["metadata"]["is_on_session_checkout"])
         || truthy(&invoice["parent"]["subscription_details"]["metadata"]["is_on_session_checkout"])
+}
+
+async fn invoice_payment_action_required<B: Billable>(
+    payload: &Value,
+    options: &WebhookOptions<B>,
+) -> laravel::Result<Outcome> {
+    let Some(notifier) = options
+        .notifier
+        .as_ref()
+        .filter(|_| config().sends_payment_notifications())
+    else {
+        return Ok(Outcome::Handled);
+    };
+    if invoice_is_on_session_checkout(payload) {
+        return Ok(Outcome::Handled);
+    }
+
+    let invoice = &payload["data"]["object"];
+    let Some(user) = user::<B>(id_of(&invoice["customer"])).await? else {
+        return Ok(Outcome::Handled);
+    };
+
+    let stripe = Cashier::stripe();
+    let invoice = stripe
+        .get(
+            &format!("/v1/invoices/{}", segment(text(invoice, "id").unwrap_or_default())),
+            json!({ "expand": ["payments"] }),
+        )
+        .await?;
+    let latest = invoice["payments"]["data"]
+        .as_array()
+        .and_then(|payments| payments.last());
+    if let Some(payment_intent) = latest.and_then(|payment| id_of(&payment["payment"]["payment_intent"])) {
+        let intent = stripe
+            .get(&format!("/v1/payment_intents/{}", segment(payment_intent)), json!({}))
+            .await?;
+        notifier(user, Payment::new(intent)).await?;
+    }
+
+    Ok(Outcome::Handled)
 }
 
 async fn invoice_payment_succeeded<B: Billable>(payload: &Value) -> laravel::Result<Outcome> {

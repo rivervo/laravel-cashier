@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <title>Invoice</title>
+
+    <style>
+        body {
+            background: #fff none;
+            font-family: DejaVu Sans, 'sans-serif';
+            font-size: 12px;
+        }
+
+        .container {
+            padding-top: 30px;
+        }
+
+        .table th {
+            border-bottom: 1px solid #ddd;
+            font-weight: bold;
+            padding: 8px 8px 8px 0;
+            vertical-align: bottom;
+        }
+
+        .table tr.row td {
+            border-bottom: 1px solid #ddd;
+        }
+
+        .table td {
+            padding: 8px 8px 8px 0;
+            vertical-align: top;
+        }
+
+        .table th:last-child,
+        .table td:last-child {
+            padding-right: 0;
+        }
+
+        .dates {
+            color: #555;
+            font-size: 10px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <table style="margin-left: auto; margin-right: auto;" width="100%">
+        <tr valign="top">
+            <td width="180">
+                <span style="font-size: 28px;">
+                    Invoice
+
+                    {% if invoice.is_paid %}
+                        <span style="color: #0c0; font-size: 20px;">(Paid)</span>
+                    {% endif %}
+                </span>
+
+                <!-- Invoice Info -->
+                <p>
+                    {% if product is string %}
+                        <strong>Product:</strong> {{ product }}<br />
+                    {% endif %}
+
+                    <strong>Date:</strong> {{ invoice.date }}<br />
+
+                    {% if invoice.due_date %}
+                        <strong>Due date:</strong> {{ invoice.due_date }}<br />
+                    {% endif %}
+
+                    {% set invoice_id = id if (id is string and id) else invoice.number %}
+                    {% if invoice_id %}
+                        <strong>Invoice Number:</strong> {{ invoice_id }}<br />
+                    {% endif %}
+                </p>
+            </td>
+
+            <!-- Account Name / Header Image -->
+            <td align="right">
+                <span style="font-size: 28px; color: #ccc;">
+                    <strong>{{ header if (header is string) else (vendor if (vendor is string) else invoice.account_name) }}</strong>
+                </span>
+            </td>
+        </tr>
+        <tr valign="top">
+            <td width="50%">
+                <!-- Account Details -->
+                <strong>{{ vendor if (vendor is string) else invoice.account_name }}</strong><br />
+
+                {% if street is string %}{{ street }}<br />{% endif %}
+                {% if location is string %}{{ location }}<br />{% endif %}
+                {% if country is string %}{{ country }}<br />{% endif %}
+                {% if phone is string %}{{ phone }}<br />{% endif %}
+                {% if email is string %}{{ email }}<br />{% endif %}
+                {% if url is string %}<a href="{{ url }}">{{ url }}</a><br />{% endif %}
+
+                {% if vendor_vat is string %}
+                    {{ vendor_vat }}<br />
+                {% else %}
+                    {% for tax_id in invoice.account_tax_ids %}
+                        {{ tax_id }}<br />
+                    {% endfor %}
+                {% endif %}
+            </td>
+            <td width="50%">
+                <!-- Customer Details -->
+                <strong>Recipient</strong><br />
+
+                {{ invoice.customer_name or invoice.customer_email }}<br />
+
+                {% if invoice.customer_address %}
+                    {% set address = invoice.customer_address %}
+                    {% if address.line1 %}{{ address.line1 }}<br />{% endif %}
+                    {% if address.line2 %}{{ address.line2 }}<br />{% endif %}
+                    {% if address.city %}{{ address.city }}<br />{% endif %}
+                    {% if address.state or address.postal_code %}{{ [address.state or "", address.postal_code or ""] | join(" ") }}<br />{% endif %}
+                    {% if address.country %}{{ address.country }}<br />{% endif %}
+                {% endif %}
+
+                {% if invoice.customer_phone %}{{ invoice.customer_phone }}<br />{% endif %}
+
+                {% if invoice.customer_name %}{{ invoice.customer_email }}<br />{% endif %}
+
+                {% for tax_id in invoice.customer_tax_ids %}
+                    {{ tax_id }}<br />
+                {% endfor %}
+            </td>
+        </tr>
+        <tr valign="top">
+            <td colspan="2">
+                <!-- Memo / Description -->
+                {% if invoice.description %}
+                    <p>
+                        {{ invoice.description }}
+                    </p>
+                {% endif %}
+
+                <!-- Extra / VAT Information -->
+                {% if vat is string %}
+                    <p>
+                        {{ vat }}
+                    </p>
+                {% endif %}
+            </td>
+        </tr>
+        <tr>
+            <td colspan="2">
+                <!-- Invoice Table -->
+                {% set span = 3 if invoice.has_tax else 2 %}
+                <table width="100%" class="table" border="0">
+                    <tr>
+                        <th align="left">Description</th>
+                        <th align="left">Qty</th>
+                        <th align="left">Unit price</th>
+
+                        {% if invoice.has_tax %}
+                            <th align="right">Tax</th>
+                        {% endif %}
+
+                        <th align="right">Amount</th>
+                    </tr>
+
+                    <!-- Display The Invoice Line Items -->
+                    {% for item in invoice.items %}
+                        <tr class="row">
+                            <td>
+                                {{ item.description }}
+
+                                {% if item.show_period %}
+                                    <br /><span class="dates">
+                                        {{ item.start_date }} - {{ item.end_date }}
+                                    </span>
+                                {% endif %}
+                            </td>
+
+                            <td>{{ item.quantity }}</td>
+                            <td>{{ item.unit_amount_excluding_tax }}</td>
+
+                            {% if invoice.has_tax %}
+                                <td align="right">
+                                    {% if item.inclusive_tax_percentage %}
+                                        {{ item.inclusive_tax_percentage }}% incl.
+                                    {% endif %}
+
+                                    {% if item.has_both_inclusive_and_exclusive_tax %}
+                                        +
+                                    {% endif %}
+
+                                    {% if item.exclusive_tax_percentage %}
+                                        {{ item.exclusive_tax_percentage }}%
+                                    {% endif %}
+                                </td>
+                            {% endif %}
+
+                            <td align="right">{{ item.total }}</td>
+                        </tr>
+                    {% endfor %}
+
+                    <!-- Display The Subtotal -->
+                    {% if invoice.has_discount or invoice.has_tax or invoice.has_starting_balance %}
+                        <tr>
+                            <td></td>
+                            <td colspan="{{ span }}">Subtotal</td>
+                            <td align="right">{{ invoice.subtotal }}</td>
+                        </tr>
+                    {% endif %}
+
+                    <!-- Display The Discount -->
+                    {% if invoice.has_discount %}
+                        {% for discount in invoice.discounts %}
+                            <tr>
+                                <td></td>
+                                <td colspan="{{ span }}">{{ discount.label }}</td>
+                                <td align="right">-{{ discount.amount }}</td>
+                            </tr>
+                        {% endfor %}
+                    {% endif %}
+
+                    <!-- Display The Taxes -->
+                    {% if not invoice.is_not_tax_exempt %}
+                        <tr>
+                            <td></td>
+                            <td colspan="{{ span }}">
+                                {% if invoice.is_tax_exempt %}
+                                    Tax is exempted
+                                {% else %}
+                                    Tax to be paid on reverse charge basis
+                                {% endif %}
+                            </td>
+                            <td align="right"></td>
+                        </tr>
+                    {% else %}
+                        {% for tax in invoice.taxes %}
+                            <tr>
+                                <td></td>
+                                <td colspan="3">
+                                    {{ tax.display_name }} {{ (" - " ~ tax.jurisdiction) if tax.jurisdiction else "" }}
+                                    ({{ tax.percentage }}%{{ " incl." if tax.inclusive else "" }})
+                                </td>
+                                <td align="right">{{ tax.amount }}</td>
+                            </tr>
+                        {% endfor %}
+                    {% endif %}
+
+                    <!-- Display The Final Total -->
+                    <tr>
+                        <td></td>
+                        <td colspan="{{ span }}">
+                            Total
+                        </td>
+                        <td align="right">
+                            {{ invoice.real_total }}
+                        </td>
+                    </tr>
+
+                    <!-- Applied Balance -->
+                    {% if invoice.has_applied_balance %}
+                        <tr>
+                            <td></td>
+                            <td colspan="{{ span }}">
+                                Applied balance
+                            </td>
+                            <td align="right">{{ invoice.applied_balance }}</td>
+                        </tr>
+                    {% endif %}
+
+                    <!-- Display The Amount Due -->
+                    <tr>
+                        <td></td>
+                        <td colspan="{{ span }}">
+                            <strong>Amount due</strong>
+                        </td>
+                        <td align="right">
+                            <strong>{{ invoice.amount_due }}</strong>
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</div>
+
+</body>
+</html>

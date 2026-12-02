@@ -1,9 +1,10 @@
 //! Formatting money amounts, the counterpart of `Cashier::formatAmount`.
 //!
-//! PHP Cashier formats amounts with PHP's `intl` extension, which knows every locale. Cashier
-//! for Laravel Rust has no ICU dependency: it formats amounts the way the `en` locale does, such
-//! as `$1,234.56` or `€10.00`. To format amounts for other locales, register a formatter with
-//! [`Cashier::format_currency_using`](crate::Cashier::format_currency_using).
+//! PHP Cashier formats amounts with PHP's `intl` extension (ICU). With the default `intl` feature,
+//! Cashier formats them with [ICU4X](https://github.com/unicode-org/icu4x) and the same CLDR
+//! data, in any locale: `$1,234.56` in `en`, `1.234,56 €` in `de`. Without the feature, amounts
+//! are formatted the way the `en` locale formats them. To format amounts yourself, register a
+//! formatter with [`Cashier::format_currency_using`](crate::Cashier::format_currency_using).
 
 use std::sync::{Arc, RwLock};
 
@@ -31,7 +32,38 @@ pub(crate) fn format_amount(amount: i64, currency: Option<&str>, locale: Option<
         return formatter(amount, &currency, &locale);
     }
 
-    format_english(amount, &currency)
+    format_locale(amount, &currency, &locale)
+}
+
+/// Format an amount in a locale with CLDR data, like PHP's `NumberFormatter::CURRENCY`.
+#[cfg(feature = "intl")]
+pub fn format_locale(amount: i64, currency: &str, locale: &str) -> String {
+    use fixed_decimal::Decimal;
+    use icu_experimental::dimension::currency::CurrencyType;
+    use icu_experimental::dimension::currency::formatter::CurrencyFormatter;
+    use icu_locale_core::Locale;
+
+    let code = currency.to_ascii_uppercase();
+    let locale = locale.replace('_', "-");
+    let Ok(locale) = locale.parse::<Locale>() else {
+        return format_english(amount, &code);
+    };
+    let Ok(currency_type) = CurrencyType::try_from_str(&code.to_ascii_lowercase()) else {
+        return format_english(amount, &code);
+    };
+    let Ok(formatter) = CurrencyFormatter::try_new_symbol((&locale).into(), currency_type, Default::default()) else {
+        return format_english(amount, &code);
+    };
+
+    let mut value = Decimal::from(amount);
+    value.multiply_pow10(-(fraction_digits(&code) as i16));
+    formatter.format_fixed_decimal(&value).to_string()
+}
+
+/// Format an amount in a locale. Without the `intl` feature, every locale formats like `en`.
+#[cfg(not(feature = "intl"))]
+pub fn format_locale(amount: i64, currency: &str, _locale: &str) -> String {
+    format_english(amount, currency)
 }
 
 fn defaults() -> (String, String) {
@@ -113,6 +145,19 @@ fn symbol(code: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "intl")]
+    #[test]
+    fn amounts_are_formatted_with_cldr_data() {
+        assert_eq!(format_locale(123_456, "usd", "en"), "$1,234.56");
+        assert_eq!(format_locale(1000, "jpy", "en"), "¥1,000");
+        assert_eq!(format_locale(-550, "eur", "en"), "-€5.50");
+        assert_eq!(format_locale(1000, "gbp", "en_GB"), "£10.00");
+        assert_eq!(format_locale(123_456, "eur", "de"), "1.234,56\u{a0}€");
+        assert_eq!(format_locale(123_456, "azn", "az"), "1.234,56\u{a0}₼");
+        assert_eq!(format_locale(123_456, "rub", "ru"), "1\u{a0}234,56\u{a0}₽");
+        assert_eq!(format_locale(123_456, "eur", "fr"), "1\u{202f}234,56\u{a0}€");
+    }
 
     #[test]
     fn amounts_are_formatted_like_the_english_locale() {

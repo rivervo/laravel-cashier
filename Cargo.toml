@@ -9,17 +9,34 @@ description = "Laravel Cashier for Stripe, ported to Laravel Rust: subscriptions
 keywords = ["laravel", "stripe", "billing", "subscriptions", "cashier"]
 categories = ["web-programming", "api-bindings"]
 readme = "README.md"
-include = ["src/**", "database/migrations/**", "build.rs", "Cargo.toml", "README.md", "LICENSE.md"]
+include = ["src/**", "database/migrations/**", "resources/**", "build.rs", "Cargo.toml", "README.md", "LICENSE.md"]
+
+[package.metadata.docs.rs]
+features = ["pdf", "laravel-rust/database-sqlite"]
 
 [dependencies]
 laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
+base64 = "0.22"
 hex = "0.4"
 hmac = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["rt"] }
+tracing = "0.1"
+icu_experimental = { version = "0.7", optional = true }
+icu_locale_core = { version = "2", optional = true }
+fixed_decimal = { version = "0.7", optional = true }
+printpdf = { version = "0.13", optional = true }
+
+[features]
+default = ["intl"]
+## Format money in every locale with CLDR data, like PHP's intl extension.
+intl = ["dep:icu_experimental", "dep:icu_locale_core", "dep:fixed_decimal"]
+## Render invoice PDFs with printpdf, a pure-Rust HTML-to-PDF engine.
+pdf = ["dep:printpdf"]
 
 [dev-dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-sqlite"] }
+laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-sqlite", "minijinja"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

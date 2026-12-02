@@ -45,6 +45,18 @@ pub struct Stripe {
     secret: Option<String>,
     version: String,
     max_network_retries: u32,
+    logger: Option<String>,
+}
+
+tokio::task_local! {
+    /// The network retries of the requests made while handling a webhook.
+    static NETWORK_RETRIES: u32;
+}
+
+/// Run `future` with `retries` network retries for the Stripe requests it makes, the counterpart
+/// of PHP's `Stripe::setMaxNetworkRetries`, scoped to the future rather than to the process.
+pub async fn with_network_retries<F: std::future::Future>(retries: u32, future: F) -> F::Output {
+    NETWORK_RETRIES.scope(retries, future).await
 }
 
 impl std::fmt::Debug for Stripe {
@@ -70,7 +82,8 @@ impl Stripe {
             api_base: config.api_base.trim_end_matches('/').to_owned(),
             secret: config.secret.clone(),
             version: crate::STRIPE_VERSION.to_owned(),
-            max_network_retries: 0,
+            max_network_retries: NETWORK_RETRIES.try_with(|retries| *retries).unwrap_or(0),
+            logger: config.logger.clone().filter(|logger| !logger.is_empty()),
         }
     }
 
@@ -212,7 +225,19 @@ impl Stripe {
             return Ok(body);
         }
 
-        Err(stripe_error(response.status().as_u16(), body).into())
+        let error = stripe_error(response.status().as_u16(), body);
+        if let Some(channel) = &self.logger {
+            tracing::error!(
+                target: "laravel_cashier::stripe",
+                channel = %channel,
+                status = error.status,
+                kind = %error.kind,
+                code = ?error.code,
+                "{}",
+                error.message,
+            );
+        }
+        Err(error.into())
     }
 }
 

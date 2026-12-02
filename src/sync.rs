@@ -83,3 +83,16 @@ pub(crate) async fn update_or_create_item(
 
     Ok(())
 }
+
+/// Sync an updated billable model's details to its Stripe customer, the counterpart of PHP's
+/// `SyncCustomerDetails` job. Register it with
+/// [`CashierServiceProvider::sync_customer_details`](crate::CashierServiceProvider::sync_customer_details),
+/// or listen with it yourself.
+pub async fn sync_customer_details<B: crate::Billable>(
+    event: laravel::event::Event<laravel::model::Updated<B>>,
+) -> laravel::Result<()> {
+    if event.model.has_stripe_id() {
+        event.model.sync_stripe_customer_details().await?;
+    }
+    Ok(())
+}

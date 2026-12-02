@@ -35,27 +35,36 @@
 
 #![warn(missing_docs)]
 
+mod balance;
 mod billable;
 mod checkout;
 mod config;
 mod console;
 mod errors;
 mod invoice;
+mod invoice_payment;
+mod line_item;
 mod money;
+mod notification;
+mod pagination;
 mod payment;
 mod payment_method;
+mod payment_page;
 mod promotion;
 mod provider;
+mod receipt;
 pub mod stripe;
 mod subscription;
 mod subscription_builder;
 mod subscription_item;
 mod sync;
+mod tax;
 mod update;
 pub mod webhook;
 
 use serde_json::Value;
 
+pub use crate::balance::CustomerBalanceTransaction;
 pub use crate::billable::{
     Billable, BillableColumns, BillableText, BillingColumns, BillingColumnsMut, DefaultPaymentMethod,
     SubscriptionTarget,
@@ -67,18 +76,28 @@ pub use crate::errors::{
     CustomerAlreadyCreated, IncompletePayment, InvalidArgument, InvalidCustomer, InvalidCustomerBalanceTransaction,
     InvalidInvoice, InvalidPaymentMethod, SignatureVerificationError, StripeError, SubscriptionUpdateFailure,
 };
-pub use crate::invoice::{Invoice, InvoiceLineItem};
-pub use crate::money::{Formatter, format_english};
+pub use crate::invoice::Invoice;
+pub use crate::invoice_payment::InvoicePayment;
+pub use crate::line_item::InvoiceLineItem;
+pub use crate::money::{Formatter, format_english, format_locale};
+pub use crate::notification::ConfirmPayment;
+pub use crate::pagination::{InvoiceCursor, InvoiceCursorPaginator};
 pub use crate::payment::Payment;
 pub use crate::payment_method::PaymentMethod;
+pub use crate::payment_page::{show_payment, verify_redirect_url};
 pub use crate::promotion::{Coupon, Discount, PromotionCode};
 pub use crate::provider::CashierServiceProvider;
-pub use crate::stripe::{RequestOptions, Stripe};
+#[cfg(feature = "pdf")]
+pub use crate::receipt::PrintPdfInvoiceRenderer;
+pub use crate::receipt::{InvoiceRenderOptions, InvoiceRenderer, RenderFuture};
+pub use crate::stripe::{RequestOptions, Stripe, with_network_retries};
 pub use crate::subscription::{Subscription, SubscriptionStatus};
 pub use crate::subscription_builder::SubscriptionBuilder;
 pub use crate::subscription_item::SubscriptionItem;
+pub use crate::sync::sync_customer_details;
+pub use crate::tax::Tax;
 pub use crate::update::{Anchor, ItemChanges, Prices, SubscriptionChanges};
-pub use crate::webhook::{WebhookHandled, WebhookReceived, handle_webhook};
+pub use crate::webhook::{WebhookHandled, WebhookHandler, WebhookReceived, handle_webhook};
 
 /// The version of PHP Cashier this package follows.
 pub const VERSION: &str = "16.11.0";

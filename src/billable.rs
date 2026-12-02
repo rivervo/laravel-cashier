@@ -9,9 +9,12 @@ use laravel::model::Model;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value, json};
 
+use crate::balance::CustomerBalanceTransaction;
 use crate::checkout::{Checkout, CheckoutBuilder, LineItems};
 use crate::errors::{CustomerAlreadyCreated, InvalidArgument, InvalidCustomer, InvalidInvoice};
 use crate::invoice::{self, Invoice};
+use crate::invoice_payment::InvoicePayment;
+use crate::pagination::InvoiceCursorPaginator;
 use crate::payment::Payment;
 use crate::payment_method::PaymentMethod;
 use crate::promotion::{Discount, PromotionCode};
@@ -517,7 +520,7 @@ pub trait Billable: BillableColumns {
         &self,
         limit: i64,
         options: Value,
-    ) -> impl Future<Output = laravel::Result<Vec<Value>>> + Send {
+    ) -> impl Future<Output = laravel::Result<Vec<CustomerBalanceTransaction>>> + Send {
         async move {
             let Some(stripe_id) = self.stripe_id() else {
                 return Ok(Vec::new());
@@ -528,7 +531,10 @@ pub trait Billable: BillableColumns {
                     merge(json!({ "limit": limit }), options),
                 )
                 .await?;
-            Ok(list(&transactions))
+            list(&transactions)
+                .into_iter()
+                .map(|transaction| CustomerBalanceTransaction::new(stripe_id, transaction))
+                .collect()
         }
     }
 
@@ -538,7 +544,7 @@ pub trait Billable: BillableColumns {
         amount: i64,
         description: Option<&str>,
         options: Value,
-    ) -> impl Future<Output = laravel::Result<Value>> + Send {
+    ) -> impl Future<Output = laravel::Result<CustomerBalanceTransaction>> + Send {
         self.apply_balance(-amount, description, options)
     }
 
@@ -548,7 +554,7 @@ pub trait Billable: BillableColumns {
         amount: i64,
         description: Option<&str>,
         options: Value,
-    ) -> impl Future<Output = laravel::Result<Value>> + Send {
+    ) -> impl Future<Output = laravel::Result<CustomerBalanceTransaction>> + Send {
         self.apply_balance(amount, description, options)
     }
 
@@ -558,7 +564,7 @@ pub trait Billable: BillableColumns {
         amount: i64,
         description: Option<&str>,
         options: Value,
-    ) -> impl Future<Output = laravel::Result<Value>> + Send {
+    ) -> impl Future<Output = laravel::Result<CustomerBalanceTransaction>> + Send {
         async move {
             let stripe_id = self.assert_customer_exists()?;
             let mut params = Map::new();
@@ -570,12 +576,13 @@ pub trait Billable: BillableColumns {
                 params.insert("description".into(), json!(description));
             }
 
-            Self::stripe()
+            let transaction = Self::stripe()
                 .post(
                     &format!("{}/balance_transactions", customer_path(stripe_id)),
                     merge(Value::Object(params), options),
                 )
-                .await
+                .await?;
+            CustomerBalanceTransaction::new(stripe_id, transaction)
         }
     }
 
@@ -1415,17 +1422,7 @@ pub trait Billable: BillableColumns {
 
     /// Find one of the customer's invoices.
     fn find_invoice(&self, id: &str) -> impl Future<Output = laravel::Result<Option<Invoice>>> + Send {
-        async move {
-            let invoice = match Self::stripe()
-                .get(&format!("/v1/invoices/{}", segment(id)), json!({}))
-                .await
-            {
-                Ok(invoice) => invoice,
-                Err(error) if is_invalid_request(&error) => return Ok(None),
-                Err(error) => return Err(error),
-            };
-            Invoice::new(self.stripe_id().unwrap_or_default(), invoice).map(Some)
-        }
+        async move { invoice::find_invoice(self.stripe_id().unwrap_or_default(), id).await }
     }
 
     /// Find one of the customer's invoices, or fail with `404`, or `403` when it belongs to
@@ -1455,6 +1452,36 @@ pub trait Billable: BillableColumns {
         }
     }
 
+    /// A download response of one of the customer's invoices as a PDF, named `filename.pdf` when
+    /// given, like PHP's `downloadInvoice`.
+    fn download_invoice(
+        &self,
+        id: &str,
+        data: Value,
+        filename: Option<&str>,
+    ) -> impl Future<Output = laravel::Result<laravel::http::Response>> + Send {
+        async move {
+            let invoice = self.find_invoice_or_fail(id).await?;
+            match filename {
+                Some(filename) => invoice.download_as(filename, data).await,
+                None => invoice.download(data).await,
+            }
+        }
+    }
+
+    /// A page of the customer's invoices, including pending ones, for cursor pagination, like
+    /// PHP's `cursorPaginateInvoices`. Pass the cursor the request carries in its `cursor_name`
+    /// query parameter.
+    fn cursor_paginate_invoices(
+        &self,
+        per_page: u64,
+        parameters: Value,
+        cursor_name: &str,
+        cursor: Option<&str>,
+    ) -> impl Future<Output = laravel::Result<InvoiceCursorPaginator>> + Send {
+        async move { crate::pagination::cursor_paginate_invoices(self, per_page, parameters, cursor_name, cursor).await }
+    }
+
     /// The customer's invoices, including pending ones.
     fn invoices_including_pending(
         &self,
@@ -1467,7 +1494,7 @@ pub trait Billable: BillableColumns {
     fn invoice_payments_for_payment_intent(
         &self,
         payment_intent: &str,
-    ) -> impl Future<Output = laravel::Result<Vec<Value>>> + Send {
+    ) -> impl Future<Output = laravel::Result<Vec<InvoicePayment>>> + Send {
         async move {
             invoice::invoice_payments(json!({
                 "payment": { "type": "payment_intent", "payment_intent": payment_intent },
@@ -1477,7 +1504,10 @@ pub trait Billable: BillableColumns {
     }
 
     /// The payments of an invoice.
-    fn invoice_payments_for_invoice(&self, invoice: &str) -> impl Future<Output = laravel::Result<Vec<Value>>> + Send {
+    fn invoice_payments_for_invoice(
+        &self,
+        invoice: &str,
+    ) -> impl Future<Output = laravel::Result<Vec<InvoicePayment>>> + Send {
         async move { invoice::invoice_payments(json!({ "invoice": invoice })).await }
     }
 
