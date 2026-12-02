@@ -6,4 +6,11 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## 0.2.0 — 2026-12-02
 
+- Invoice PDFs in pure Rust (`pdf` feature), the `/stripe/payment/{id}` confirmation page and the `ConfirmPayment` notification.
+- Money formatted in every locale with CLDR data (`intl` feature).
+- Invoice tabs, taxes, balance transactions, cursor pagination, custom webhook handlers, customer details sync.
+- Requests made while handling a webhook retry up to 3 times, like PHP Cashier.
+
+## 0.1.0 — 2026-12-02
+
 First release.
