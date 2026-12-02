@@ -4,6 +4,10 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-02
+
+- `sqlite`, `postgres` and `mysql` features that enable the matching Laravel database driver, like the other Rivervo packages (needed to build the docs and the library on its own).
+
 ## 0.2.0 — 2026-12-02
 
 - Invoice PDFs in pure Rust (`pdf` feature), the `/stripe/payment/{id}` confirmation page and the `ConfirmPayment` notification.

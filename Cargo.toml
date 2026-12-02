@@ -1,6 +1,6 @@
 [package]
 name = "laravel-cashier"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -12,7 +12,7 @@ readme = "README.md"
 include = ["src/**", "database/migrations/**", "resources/**", "build.rs", "Cargo.toml", "README.md", "LICENSE.md"]
 
 [package.metadata.docs.rs]
-features = ["pdf", "laravel-rust/database-sqlite"]
+features = ["pdf", "sqlite"]
 
 [dependencies]
 laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
@@ -36,6 +36,13 @@ default = ["intl"]
 intl = ["dep:icu_experimental", "dep:icu_locale_core", "dep:fixed_decimal"]
 ## Render invoice PDFs with printpdf, a pure-Rust HTML-to-PDF engine.
 pdf = ["dep:printpdf"]
+## Enables Laravel's SQLite driver. Applications usually enable their driver on `laravel-rust`
+## themselves, so these features only matter when nothing else selects a driver.
+sqlite = ["laravel-rust/database-sqlite"]
+## Enables Laravel's PostgreSQL driver.
+postgres = ["laravel-rust/database-postgres"]
+## Enables Laravel's MySQL and MariaDB driver.
+mysql = ["laravel-rust/database-mysql"]
 
 [dev-dependencies]
 laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-sqlite", "minijinja"] }
