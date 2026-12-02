@@ -64,12 +64,7 @@ pub async fn show_payment(Params(id): Params<String>, request: Request) -> larav
     };
 
     let origin = request.origin();
-    let redirect_path = redirect.unwrap_or_else(|| "/".to_owned());
-    let redirect = if redirect_path.contains("://") {
-        redirect_path
-    } else {
-        format!("{origin}/{}", redirect_path.trim_start_matches('/'))
-    };
+    let redirect = absolute_redirect(&redirect.unwrap_or_else(|| "/".to_owned()), &origin);
     let config = crate::config::config();
     let return_url = format!(
         "{origin}{}?redirect={}",
@@ -108,8 +103,27 @@ fn is_empty(value: &Value) -> bool {
     }
 }
 
+/// The URL the page sends the customer back to, like Laravel's `url($redirect)`: an `http` or
+/// `https` URL as it is, and anything else as a path on `origin`.
+fn absolute_redirect(redirect: &str, origin: &str) -> String {
+    let is_absolute = ["http://", "https://"].iter().any(|prefix| {
+        redirect
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    });
+
+    if is_absolute {
+        redirect.to_owned()
+    } else {
+        format!("{origin}/{}", redirect.trim_start_matches('/'))
+    }
+}
+
 /// Return `403` unless `redirect` is a relative URL or an `http`/`https` URL on `host`, like
 /// PHP Cashier's `VerifyRedirectUrl` middleware.
+///
+/// The host is read the way browsers read it, which is stricter than PHP's `parse_url`: a `\`
+/// ends the host as a `/` does, and any number of slashes may come before it.
 pub fn verify_redirect_url(redirect: &str, host: &str) -> laravel::Result<()> {
     let (scheme, rest) = split_scheme(redirect);
     if let Some(scheme) = scheme
@@ -118,8 +132,10 @@ pub fn verify_redirect_url(redirect: &str, host: &str) -> laravel::Result<()> {
         return Err(laravel::abort_with(403, "Redirect scheme not allowed."));
     }
 
-    if let Some(authority) = rest.strip_prefix("//") {
-        let authority = authority.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = rest.trim_start_matches(['/', '\\']);
+    let slashes = rest.len() - authority.len();
+    if scheme.is_some() || slashes >= 2 {
+        let authority = authority.split(['/', '\\', '?', '#']).next().unwrap_or_default();
         let authority = authority.rsplit('@').next().unwrap_or_default();
         let redirect_host = if let Some(bracketed) = authority.strip_prefix('[') {
             bracketed.split(']').next().unwrap_or_default()
@@ -127,7 +143,7 @@ pub fn verify_redirect_url(redirect: &str, host: &str) -> laravel::Result<()> {
             authority.split(':').next().unwrap_or_default()
         };
         let request_host = host.split(':').next().unwrap_or_default();
-        if !redirect_host.is_empty() && redirect_host != request_host {
+        if redirect_host != request_host {
             return Err(laravel::abort_with(403, "Redirect host mismatch."));
         }
     }
@@ -205,6 +221,50 @@ mod tests {
         assert!(verify_redirect_url("https://evil.test/billing", "example.test").is_err());
         assert!(verify_redirect_url("//evil.test/billing", "example.test").is_err());
         assert!(verify_redirect_url("javascript:alert(1)", "example.test").is_err());
+    }
+
+    #[test]
+    fn redirects_that_browsers_read_as_another_host_are_refused() {
+        for redirect in [
+            "https://evil.test\\@example.test/billing",
+            "https:///evil.test/billing",
+            "https:\\\\evil.test/billing",
+            "https:evil.test",
+            "HTTPS://evil.test",
+            "\\\\evil.test/billing",
+            "/\\evil.test/billing",
+            "///evil.test/billing",
+            "https://",
+        ] {
+            assert!(verify_redirect_url(redirect, "example.test").is_err(), "{redirect}");
+        }
+
+        assert!(verify_redirect_url("https://user@example.test/billing", "example.test").is_ok());
+        assert!(verify_redirect_url("/billing\\more", "example.test").is_ok());
+    }
+
+    #[test]
+    fn only_http_urls_are_kept_as_they_are_when_redirecting() {
+        let origin = "https://example.test";
+
+        assert_eq!(absolute_redirect("/", origin), "https://example.test/");
+        assert_eq!(absolute_redirect("billing", origin), "https://example.test/billing");
+        assert_eq!(
+            absolute_redirect("https://example.test/billing", origin),
+            "https://example.test/billing"
+        );
+        assert_eq!(
+            absolute_redirect("HTTP://example.test/billing", origin),
+            "HTTP://example.test/billing"
+        );
+        assert_eq!(
+            absolute_redirect("/billing?next=https://example.test/x", origin),
+            "https://example.test/billing?next=https://example.test/x"
+        );
+        assert_eq!(
+            absolute_redirect(" https://evil.test", origin),
+            "https://example.test/ https://evil.test"
+        );
     }
 
     #[test]
