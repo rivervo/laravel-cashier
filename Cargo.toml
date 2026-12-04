@@ -1,6 +1,6 @@
 [package]
 name = "laravel-cashier"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -15,7 +15,7 @@ include = ["src/**", "database/migrations/**", "resources/**", "build.rs", "Carg
 features = ["pdf", "sqlite"]
 
 [dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
 base64 = "0.23"
 hex = "0.4"
 hmac = "0.13"
@@ -45,5 +45,5 @@ postgres = ["laravel-rust/database-postgres"]
 mysql = ["laravel-rust/database-mysql"]
 
 [dev-dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-sqlite", "minijinja"] }
+laravel-rust = { version = "0.2", default-features = false, features = ["database", "database-sqlite", "minijinja"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

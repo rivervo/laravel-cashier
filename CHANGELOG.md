@@ -4,6 +4,11 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-04
+
+- Requires laravel-rust 0.2. Its `laravel::db::migrations!` macro is now declared at module level (`laravel::db::migrations!(fn migrations = "...");`), so applications on laravel-rust 0.1 stay on the previous release.
+- base64 0.23 (#1).
+
 ## 0.2.2 — 2026-12-02
 
 - The payment page's `redirect` is checked the way browsers read URLs: a backslash or extra slashes no longer let it point to another host, and an `https://` with no host is refused. This is stricter than PHP Cashier, whose `parse_url` check reads these URLs differently from browsers.

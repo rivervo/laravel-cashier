@@ -136,6 +136,8 @@ impl<B: Billable> std::fmt::Debug for CashierServiceProvider<B> {
     }
 }
 
+laravel::db::migrations!(fn migrations = "database/migrations");
+
 impl<B: Billable> ServiceProvider for CashierServiceProvider<B> {
     fn config(&self, config: &mut Config, env: &Env) {
         config.discover(env!("CARGO_CRATE_NAME"), env);
@@ -163,7 +165,7 @@ impl<B: Billable> ServiceProvider for CashierServiceProvider<B> {
             app.events().listen(crate::sync::sync_customer_details::<B>);
         }
 
-        app.migrations().add(laravel::db::migrations!("database/migrations"));
+        app.migrations().add(migrations());
         app.views().namespace("cashier", laravel::embed!("resources/views"));
         app.commands().add::<crate::console::WebhookCommand>();
 

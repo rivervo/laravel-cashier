@@ -1,6 +1,5 @@
 #![allow(dead_code)]
 
-use laravel::db;
 use laravel::foundation::ApplicationBuilder;
 use laravel::mail::Address;
 use laravel::model::{create, model};
@@ -36,6 +35,8 @@ pub fn configure() -> ApplicationBuilder {
     configure_with(CashierServiceProvider::<User>::new())
 }
 
+laravel::db::migrations!(fn migrations = "tests/fixtures/migrations");
+
 pub fn configure_with(provider: CashierServiceProvider<User>) -> ApplicationBuilder {
     Application::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
@@ -49,7 +50,7 @@ pub fn configure_with(provider: CashierServiceProvider<User>) -> ApplicationBuil
         .with_providers(move |providers| {
             providers.add(provider);
         })
-        .with_migrations(db::migrations!("tests/fixtures/migrations"))
+        .with_migrations(migrations())
         .refresh_database()
 }
 
