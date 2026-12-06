@@ -70,6 +70,55 @@ laravel_cashier::billable!(User);
 
 `billable!` implements the `Billable` trait, Cashier's counterpart of PHP's `Billable` trait. Its methods are async and return `laravel::Result`, so bring the trait into scope with `use laravel_cashier::Billable;`.
 
+### Using another billable model
+
+Any model with the billable columns may be billable, as with PHP's `Cashier::useCustomerModel`, and its key may be an integer, a `String`, a `Uuid`, or a `Ulid`. Register the provider with the model, and name the `subscriptions` column that holds its key with `FOREIGN_KEY`, which is `user_id` by default:
+
+```rust
+providers.add(laravel_cashier::CashierServiceProvider::<Tenant>::new());
+```
+
+```rust
+#[model]
+pub struct Tenant {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub stripe_id: Option<String>,
+    pub pm_type: Option<String>,
+    pub pm_last_four: Option<String>,
+    pub trial_ends_at: Option<Timestamp>,
+    // ...
+}
+
+laravel_cashier::billable!(Tenant {
+    const FOREIGN_KEY: &'static str = "tenant_id";
+});
+```
+
+Cashier's migrations add the billable columns to `users` and give `subscriptions` an integer `user_id` column, so skip them with `ignore_migrations()` and create the tables in your own migrations, as you would edit PHP Cashier's published migrations. Copy the rest from Cashier's [`database/migrations`](database/migrations):
+
+```rust
+Application::configure()
+    .with_config(|config, _| {
+        config.section_mut::<CashierConfig>().ignore_migrations();
+    })
+```
+
+```rust
+tx.schema()
+    .create("subscriptions", |table| {
+        table.id();
+        table.foreign_ulid("tenant_id").constrained().cascade_on_delete();
+        table.string("type");
+        // ...
+        table.index(["tenant_id", "stripe_status"]);
+    })
+    .await
+```
+
+A `Ulid` key is written in uppercase, so keys stored in lowercase, as PHP's `HasUlids` stores them, need a `String` key.
+
 ## Configuration
 
 Cashier reads the same environment variables as PHP Cashier:
@@ -100,7 +149,7 @@ Application::configure()
     })
 ```
 
-`ignore_routes()` skips the webhook route, `keep_incomplete_subscriptions_active()` treats incomplete subscriptions as active, and `webhook_events` lists the events `cashier:webhook` subscribes to.
+`ignore_routes()` skips the webhook route, `ignore_migrations()` skips Cashier's migrations (see [Using another billable model](#using-another-billable-model)), `keep_incomplete_subscriptions_active()` treats incomplete subscriptions as active, and `webhook_events` lists the events `cashier:webhook` subscribes to.
 
 `CASHIER_PAYMENT_NOTIFICATION` turns on the payment confirmation email (see [Handling failed payments](#handling-failed-payments)), `CASHIER_LOGGER` names the channel Stripe API errors are logged under (as `error` events on the `laravel_cashier::stripe` target), and `CASHIER_PAPER` (`letter`, `legal`, or `A4`) sets the invoice PDF's paper size.
 
@@ -445,7 +494,9 @@ cargo test --test stripe_mock -- --ignored
 
 The public API mirrors PHP Cashier's with Rust naming. Where PHP passes option arrays, Cashier takes `serde_json::Value` objects; where PHP returns Stripe SDK objects, Cashier returns `serde_json::Value`s or thin wrappers (`Payment`, `PaymentMethod`, `Invoice`, `Checkout`, `Discount`, `Coupon`, `PromotionCode`) that serialize as the Stripe object.
 
-Per-call options that PHP keeps on the subscription, such as `noProrate()`, start a `SubscriptionChanges`: `subscription.no_prorate().swap(..)`. The billable model of a subscription is loaded with `subscription.owner::<User>()`.
+Per-call options that PHP keeps on the subscription, such as `noProrate()`, start a `SubscriptionChanges`: `subscription.no_prorate().swap(..)`. The billable model of a subscription is loaded with `subscription.owner::<User>()`, and the subscriptions of a billable model with `user.subscriptions()`: the `subscriptions` column that holds the owner's key isn't a field of `Subscription`, because its name and type depend on the billable model.
+
+The `subscriptions` column of a billable model is `user_id` unless `FOREIGN_KEY` names another, rather than PHP's `getForeignKey()`, which is `tenant_id` for a `Tenant`, because Cashier's migrations create `user_id` whatever the model is called.
 
 What doesn't carry over from PHP:
 

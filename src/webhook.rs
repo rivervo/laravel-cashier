@@ -10,7 +10,6 @@ use hmac::{Hmac, KeyInit, Mac};
 use laravel::container::Inject;
 use laravel::event::Event;
 use laravel::http::{IntoResponse, Request, Response, StatusCode};
-use laravel::model::create;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -20,7 +19,7 @@ use crate::config::config;
 use crate::errors::SignatureVerificationError;
 use crate::payment::Payment;
 use crate::stripe::segment;
-use crate::subscription::{Subscription, SubscriptionStatus, now, unix_field};
+use crate::subscription::{NewSubscription, Subscription, SubscriptionStatus, now, unix_field};
 use crate::subscription_item::SubscriptionItem;
 use crate::{Cashier, id_of, text};
 
@@ -306,9 +305,8 @@ async fn subscription_created<B: Billable>(payload: &Value, options: &WebhookOpt
     };
 
     let stripe_id = text(data, "id").unwrap_or_default().to_owned();
-    let user_id = user.billable_key();
     let exists = Subscription::query()
-        .filter(Subscription::user_id.eq(user_id) & Subscription::stripe_id.eq(&stripe_id))
+        .filter(Subscription::where_owned_by(&user) & Subscription::stripe_id.eq(&stripe_id))
         .exists()
         .await?;
 
@@ -319,7 +317,7 @@ async fn subscription_created<B: Billable>(payload: &Value, options: &WebhookOpt
         let r#type = options.subscription_type(payload);
 
         let subscription = match Subscription::query()
-            .filter(Subscription::user_id.eq(user_id) & Subscription::stripe_id.eq(&stripe_id))
+            .filter(Subscription::where_owned_by(&user) & Subscription::stripe_id.eq(&stripe_id))
             .first()
             .await?
         {
@@ -336,16 +334,16 @@ async fn subscription_created<B: Billable>(payload: &Value, options: &WebhookOpt
                 subscription
             }
             None => {
-                create!(Subscription {
-                    user_id,
+                NewSubscription {
                     r#type,
                     stripe_id,
                     stripe_status,
                     stripe_price,
                     quantity,
                     trial_ends_at,
-                    ends_at: None::<Timestamp>,
-                })
+                    ends_at: None,
+                }
+                .create_for(&user)
                 .await?
             }
         };
@@ -376,9 +374,8 @@ async fn subscription_updated<B: Billable>(payload: &Value, options: &WebhookOpt
     };
 
     let stripe_id = text(data, "id").unwrap_or_default().to_owned();
-    let user_id = user.billable_key();
     let existing = Subscription::query()
-        .filter(Subscription::user_id.eq(user_id) & Subscription::stripe_id.eq(&stripe_id))
+        .filter(Subscription::where_owned_by(&user) & Subscription::stripe_id.eq(&stripe_id))
         .with(Subscription::items)
         .first()
         .await?;
@@ -440,8 +437,7 @@ async fn subscription_updated<B: Billable>(payload: &Value, options: &WebhookOpt
         }
         None => {
             let stripe_status = status.unwrap_or_default();
-            create!(Subscription {
-                user_id,
+            NewSubscription {
                 r#type,
                 stripe_id,
                 stripe_status,
@@ -449,7 +445,8 @@ async fn subscription_updated<B: Billable>(payload: &Value, options: &WebhookOpt
                 quantity,
                 trial_ends_at,
                 ends_at,
-            })
+            }
+            .create_for(&user)
             .await?
         }
     };
@@ -481,8 +478,7 @@ async fn subscription_deleted<B: Billable>(payload: &Value) -> laravel::Result<O
     if let Some(user) = user::<B>(id_of(&data["customer"])).await? {
         let subscriptions = Subscription::query()
             .filter(
-                Subscription::user_id.eq(user.billable_key())
-                    & Subscription::stripe_id.eq(text(data, "id").unwrap_or_default()),
+                Subscription::where_owned_by(&user) & Subscription::stripe_id.eq(text(data, "id").unwrap_or_default()),
             )
             .get()
             .await?;
@@ -501,7 +497,7 @@ async fn customer_updated<B: Billable>(payload: &Value) -> laravel::Result<Outco
 async fn customer_deleted<B: Billable>(payload: &Value) -> laravel::Result<Outcome> {
     if let Some(mut user) = user::<B>(text(&payload["data"]["object"], "id")).await? {
         let subscriptions = Subscription::query()
-            .filter(Subscription::user_id.eq(user.billable_key()))
+            .filter(Subscription::where_owned_by(&user))
             .get()
             .await?;
         cancel_subscriptions(subscriptions).await?;

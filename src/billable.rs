@@ -50,14 +50,18 @@ pub struct BillingColumnsMut<'a> {
     pub trial_ends_at: &'a mut Option<Timestamp>,
 }
 
+/// The type of a billable model's key, such as `i64`, `String`, `Uuid`, or `Ulid`.
+pub type BillableKey<B> = <B as Model>::Key;
+
 /// How a billable model's fields map to the columns Cashier uses.
 ///
 /// [`billable!`](crate::billable!) implements this trait for a model with the standard
 /// `id`, `name`, `email`, `stripe_id`, `pm_type`, `pm_last_four`, and `trial_ends_at` fields.
 /// Implement it by hand when your model names them differently.
 pub trait BillableColumns: Model {
-    /// The model's key, which the `subscriptions` table's `user_id` column holds.
-    fn billable_key(&self) -> i64;
+    /// The model's key, which the `subscriptions` table's [`FOREIGN_KEY`](Billable::FOREIGN_KEY)
+    /// column holds.
+    fn billable_key(&self) -> BillableKey<Self>;
 
     /// The customer's name, which Cashier sends to Stripe by default.
     fn billable_name(&self) -> Option<String>;
@@ -124,13 +128,26 @@ pub(crate) async fn find_by_stripe_id<B: Model>(stripe_id: &str) -> laravel::Res
 }
 
 /// Find the billable model with a key.
-pub(crate) async fn find_by_key<B: Model>(key: i64) -> laravel::Result<Option<B>> {
+pub(crate) async fn find_by_key<B: Model>(key: B::Key) -> laravel::Result<Option<B>> {
     table::<B>().filter(col(B::META.key.name()).eq(key)).first::<B>().await
 }
 
-fn table<B: Model>() -> Builder {
-    let table = db::table(B::META.table);
-    match B::META.connection {
+/// Find the billable model that owns the subscription with the key `subscription`.
+pub(crate) async fn find_owner<B: Billable>(subscription: i64) -> laravel::Result<Option<B>> {
+    let key = table::<Subscription>()
+        .filter(col(Subscription::META.key.name()).eq(subscription))
+        .value::<B::Key>(B::FOREIGN_KEY)
+        .await?;
+    match key {
+        Some(key) => find_by_key::<B>(key).await,
+        None => Ok(None),
+    }
+}
+
+/// A query of a model's table on the model's connection.
+pub(crate) fn table<M: Model>() -> Builder {
+    let table = db::table(M::META.table);
+    match M::META.connection {
         Some(connection) => table.connection(connection),
         None => table,
     }
@@ -260,6 +277,14 @@ fn list(value: &Value) -> Vec<Value> {
 /// [`tax_rates`](Self::tax_rates), and [`price_tax_rates`](Self::price_tax_rates) to customize
 /// what Cashier sends to Stripe.
 pub trait Billable: BillableColumns {
+    /// The column of the `subscriptions` table that holds the model's key, the counterpart of
+    /// PHP's `getForeignKey()`, such as `tenant_id` for a `Tenant` model.
+    ///
+    /// It's `user_id` whatever the model is called, the column Cashier's migrations create.
+    /// The column has the type of the model's key, so a `String` or `Ulid` key needs a text
+    /// column.
+    const FOREIGN_KEY: &'static str = "user_id";
+
     // Customizing the customer...
 
     /// The name to send to Stripe.
@@ -1023,7 +1048,7 @@ pub trait Billable: BillableColumns {
     /// A query for the model's subscriptions, newest first, with their items.
     fn subscriptions(&self) -> Builder<Subscription> {
         Subscription::query()
-            .filter(Subscription::user_id.eq(self.billable_key()))
+            .filter(Subscription::where_owned_by(self))
             .with(Subscription::items)
             .order_by(Subscription::created_at.desc())
     }
@@ -1416,7 +1441,7 @@ pub trait Billable: BillableColumns {
             let Some(stripe_id) = self.stripe_id() else {
                 return Ok(None);
             };
-            invoice::upcoming_invoice(stripe_id, Some(self.billable_key()), options).await
+            invoice::upcoming_invoice(stripe_id, Some(Subscription::where_owned_by(self)), options).await
         }
     }
 
@@ -1603,10 +1628,11 @@ async fn attach_payment_method<B: Billable>(owner: &B, method: Value) -> laravel
 
 /// Implement [`BillableColumns`] and [`Billable`] for a model.
 ///
-/// The model needs `id: i64`, `name`, `email` (each a `String` or an `Option<String>`),
-/// `stripe_id: Option<String>`, `pm_type: Option<String>`, `pm_last_four: Option<String>`, and
-/// `trial_ends_at: Option<Timestamp>` fields. To customize what Cashier sends to Stripe, pass the
-/// methods of [`Billable`] to override in braces:
+/// The model needs an `id` key (an integer, `String`, `Uuid`, or `Ulid`), `name`, `email` (each
+/// a `String` or an `Option<String>`), `stripe_id: Option<String>`, `pm_type: Option<String>`,
+/// `pm_last_four: Option<String>`, and `trial_ends_at: Option<Timestamp>` fields. To customize
+/// what Cashier sends to Stripe, or the `subscriptions` column that holds the model's key, pass
+/// the methods and constants of [`Billable`] to override in braces:
 ///
 /// ```ignore
 /// laravel_cashier::billable!(User);
@@ -1616,13 +1642,17 @@ async fn attach_payment_method<B: Billable>(owner: &B, method: Value) -> laravel
 ///         vec!["en".into()]
 ///     }
 /// });
+///
+/// laravel_cashier::billable!(Tenant {
+///     const FOREIGN_KEY: &'static str = "tenant_id";
+/// });
 /// ```
 #[macro_export]
 macro_rules! billable {
     ($model:ident { $($overrides:tt)* }) => {
         impl $crate::BillableColumns for $model {
-            fn billable_key(&self) -> i64 {
-                self.id
+            fn billable_key(&self) -> $crate::BillableKey<Self> {
+                ::core::clone::Clone::clone(&self.id)
             }
 
             fn billable_name(&self) -> ::std::option::Option<::std::string::String> {

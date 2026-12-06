@@ -523,15 +523,17 @@ async fn scopes_find_subscriptions_by_state(app: Application) -> laravel::Result
         ("sub_past_due", "past_due", None, None),
         ("sub_incomplete", "incomplete", None, None),
     ] {
-        laravel::model::create!(Subscription {
-            user_id: user.id,
-            r#type: stripe_id.to_owned(),
-            stripe_id: stripe_id.to_owned(),
-            stripe_status: status.to_owned(),
-            trial_ends_at: trial,
-            ends_at: ends,
-        })
-        .await?;
+        db::table("subscriptions")
+            .insert(
+                db::Values::new()
+                    .set("user_id", user.id)
+                    .set("type", stripe_id)
+                    .set("stripe_id", stripe_id)
+                    .set("stripe_status", status)
+                    .set("trial_ends_at", trial)
+                    .set("ends_at", ends),
+            )
+            .await?;
     }
 
     let ids = |subscriptions: Vec<Subscription>| {

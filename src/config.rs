@@ -57,6 +57,10 @@ pub struct CashierConfig {
     #[section(default = true)]
     pub registers_routes: bool,
 
+    /// Whether Cashier registers its migrations. See [`ignore_migrations`](Self::ignore_migrations).
+    #[section(default = true)]
+    pub registers_migrations: bool,
+
     /// Whether `past_due` subscriptions count as inactive.
     #[section(default = true)]
     pub deactivate_past_due: bool,
@@ -95,6 +99,13 @@ impl CashierConfig {
     /// Don't register Cashier's webhook route, so the application can register its own.
     pub fn ignore_routes(&mut self) -> &mut Self {
         self.registers_routes = false;
+        self
+    }
+
+    /// Don't register Cashier's migrations, so the application can create the tables itself,
+    /// such as for a billable model other than `User` or a key that isn't an integer.
+    pub fn ignore_migrations(&mut self) -> &mut Self {
+        self.registers_migrations = false;
         self
     }
 
@@ -154,6 +165,7 @@ impl fmt::Debug for CashierConfig {
             .field("currency_locale", &self.currency_locale)
             .field("api_base", &self.api_base)
             .field("registers_routes", &self.registers_routes)
+            .field("registers_migrations", &self.registers_migrations)
             .field("deactivate_past_due", &self.deactivate_past_due)
             .field("deactivate_incomplete", &self.deactivate_incomplete)
             .field("calculates_taxes", &self.calculates_taxes)
