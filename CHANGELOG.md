@@ -4,6 +4,8 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-07
+
 - Any model may be billable, whatever type its key is (an integer, a `String`, a `Uuid`, or a `Ulid`), like PHP's `Cashier::useCustomerModel`. `Billable::FOREIGN_KEY` names the `subscriptions` column that holds the model's key, `user_id` by default, and `BillableColumns::billable_key` returns the model's key type (`BillableKey<Self>`), so implementations that return `i64` for an `i64` key still compile.
 - `CashierConfig::ignore_migrations()` skips Cashier's migrations, for applications that create the tables for another billable model themselves.
 - `Subscription` no longer has a `user_id` field or typed column, because the owner's column depends on the billable model, which breaks code that read them. Load the owner with `subscription.owner::<User>()` and a model's subscriptions with `user.subscriptions()`, and insert rows that `create!(Subscription { user_id, .. })` made with `db::table("subscriptions")`. Cashier still dispatches `Created<Subscription>` for the subscriptions it creates, but `model::without_events` doesn't mute it.
