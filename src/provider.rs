@@ -11,7 +11,7 @@ use laravel::foundation::ServiceProvider;
 use laravel::notification::ReceivesMail;
 use serde_json::Value;
 
-use crate::billable::{Billable, find_by_key, find_by_stripe_id};
+use crate::billable::{Billable, find_by_stripe_id, find_owner};
 use crate::config::CashierConfig;
 use crate::notification::ConfirmPayment;
 use crate::payment::Payment;
@@ -23,7 +23,7 @@ type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 type NameAndEmail = (Option<String>, Option<String>);
 
 /// The billable model the provider was registered with, for code that only knows a
-/// subscription's `user_id` or a Stripe customer ID.
+/// subscription or a Stripe customer ID.
 pub(crate) struct CustomerModel {
     owner: fn(i64) -> BoxFuture<laravel::Result<Option<OwnerDetails>>>,
     customer: fn(String) -> BoxFuture<laravel::Result<NameAndEmail>>,
@@ -145,8 +145,12 @@ impl<B: Billable> ServiceProvider for CashierServiceProvider<B> {
 
     fn register(&self, app: &mut Registrar) {
         app.instance(CustomerModel {
-            owner: |key| {
-                Box::pin(async move { Ok(find_by_key::<B>(key).await?.map(|owner| OwnerDetails::of(&owner))) })
+            owner: |subscription| {
+                Box::pin(async move {
+                    Ok(find_owner::<B>(subscription)
+                        .await?
+                        .map(|owner| OwnerDetails::of(&owner)))
+                })
             },
             customer: |stripe_id| {
                 Box::pin(async move {
@@ -165,11 +169,13 @@ impl<B: Billable> ServiceProvider for CashierServiceProvider<B> {
             app.events().listen(crate::sync::sync_customer_details::<B>);
         }
 
-        app.migrations().add(migrations());
+        let config = app.config().section::<CashierConfig>().clone();
+        if config.registers_migrations {
+            app.migrations().add(migrations());
+        }
         app.views().namespace("cashier", laravel::embed!("resources/views"));
         app.commands().add::<crate::console::WebhookCommand>();
 
-        let config = app.config().section::<CashierConfig>().clone();
         if config.registers_routes {
             let prefix = format!("/{}", config.path.trim_matches('/'));
             app.routing().routes(move |route| {
@@ -182,15 +188,10 @@ impl<B: Billable> ServiceProvider for CashierServiceProvider<B> {
     }
 }
 
-/// The details of the billable model with key `user_id`.
-pub(crate) async fn owner_details(user_id: i64) -> laravel::Result<OwnerDetails> {
+/// The details of the billable model that owns the subscription with the key `subscription`.
+pub(crate) async fn owner_details(subscription: i64) -> laravel::Result<OwnerDetails> {
     let model = laravel::resolve::<CustomerModel>().await?;
-    Ok((model.owner)(user_id).await?.unwrap_or_default())
-}
-
-/// The Stripe customer ID of the billable model with key `user_id`.
-pub(crate) async fn owner_stripe_id(user_id: i64) -> laravel::Result<Option<String>> {
-    Ok(owner_details(user_id).await?.stripe_id)
+    Ok((model.owner)(subscription).await?.unwrap_or_default())
 }
 
 /// The name and email address the billable model with a Stripe customer ID sends to Stripe.

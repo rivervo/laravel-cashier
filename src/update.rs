@@ -7,11 +7,12 @@
 
 use std::collections::HashMap;
 
+use laravel::db::Condition;
 use laravel::time::Timestamp;
 use serde_json::{Map, Value, json};
 
 use crate::billable::Billable;
-use crate::errors::{IncompletePayment, InvalidArgument, StripeError, SubscriptionUpdateFailure};
+use crate::errors::{IncompletePayment, InvalidArgument, InvalidCustomer, StripeError, SubscriptionUpdateFailure};
 use crate::invoice::Invoice;
 use crate::payment::Payment;
 use crate::stripe::{merge, segment};
@@ -122,6 +123,8 @@ impl From<Value> for Prices {
 pub(crate) struct OwnerDetails {
     pub stripe_id: Option<String>,
     pub price_tax_rates: HashMap<String, Vec<String>>,
+    /// The condition for the owner's subscriptions.
+    pub subscriptions: Option<Condition>,
 }
 
 impl OwnerDetails {
@@ -129,7 +132,18 @@ impl OwnerDetails {
         Self {
             stripe_id: owner.stripe_id().map(str::to_owned),
             price_tax_rates: owner.price_tax_rates(),
+            subscriptions: Some(Subscription::where_owned_by(owner)),
         }
+    }
+
+    /// The owner's Stripe customer ID, or [`InvalidCustomer`] when it isn't a customer.
+    pub(crate) fn customer(&self) -> laravel::Result<String> {
+        self.stripe_id.clone().ok_or_else(|| {
+            InvalidCustomer {
+                model: "The subscription's owner".into(),
+            }
+            .into()
+        })
     }
 
     fn price_tax_rates_for(&self, price: &str) -> Value {
@@ -342,7 +356,7 @@ impl<'a> SubscriptionChanges<'a> {
         }
         self.subscription.guard_against_incomplete()?;
 
-        let owner = crate::provider::owner_details(self.subscription.user_id).await?;
+        let owner = crate::provider::owner_details(self.subscription.id).await?;
         let items = self
             .merge_items_that_should_be_deleted(self.parse_swap_prices(&prices, &owner))
             .await?;
@@ -474,7 +488,7 @@ impl<'a> SubscriptionChanges<'a> {
         }
         self.subscription.guard_against_incomplete()?;
 
-        let owner = crate::provider::owner_details(self.subscription.user_id).await?;
+        let owner = crate::provider::owner_details(self.subscription.id).await?;
         let items = self
             .merge_items_that_should_be_deleted(self.parse_swap_prices(&prices, &owner))
             .await?;
@@ -502,7 +516,7 @@ impl<'a> SubscriptionChanges<'a> {
             return Ok(None);
         }
         let customer = owner.stripe_id.unwrap_or_default();
-        crate::invoice::upcoming_invoice(&customer, Some(self.subscription.user_id), merge(preview, options)).await
+        crate::invoice::upcoming_invoice(&customer, owner.subscriptions, merge(preview, options)).await
     }
 
     /// Set the quantity of a single-price subscription.
@@ -604,7 +618,7 @@ impl<'a> SubscriptionChanges<'a> {
         let stripe = self.stripe();
         let stripe_price = stripe.get(&format!("/v1/prices/{}", segment(price)), json!({})).await?;
         let (meter_id, meter_event_name) = meter_of(&stripe_price).await?;
-        let owner = crate::provider::owner_details(self.subscription.user_id).await?;
+        let owner = crate::provider::owner_details(self.subscription.id).await?;
 
         let mut payload = Map::new();
         payload.insert("subscription".into(), json!(self.subscription.stripe_id));
@@ -905,7 +919,7 @@ impl<'a> ItemChanges<'a> {
         let stripe = Cashier::stripe();
         let stripe_price = stripe.get(&format!("/v1/prices/{}", segment(price)), json!({})).await?;
         let (meter_id, meter_event_name) = meter_of(&stripe_price).await?;
-        let owner = crate::provider::owner_details(subscription.user_id).await?;
+        let owner = crate::provider::owner_details(subscription.id).await?;
 
         let mut payload = Map::new();
         payload.insert("price".into(), json!(price));

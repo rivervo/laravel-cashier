@@ -1,5 +1,6 @@
 //! Invoices, the counterpart of `Laravel\Cashier\Invoice` and `InvoiceLineItem`.
 
+use laravel::db::Condition;
 use laravel::time::Timestamp;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -549,10 +550,11 @@ fn with_automatic_tax(mut parameters: Map<String, Value>) -> Map<String, Value> 
     parameters
 }
 
-/// Preview the customer's upcoming invoice.
+/// Preview the customer's upcoming invoice, of the newest active subscription that `owner`
+/// selects when `options` don't name one.
 pub(crate) async fn upcoming_invoice(
     customer: &str,
-    user_id: Option<i64>,
+    owner: Option<Condition>,
     options: Value,
 ) -> laravel::Result<Option<Invoice>> {
     let mut defaults = with_automatic_tax(Map::new());
@@ -569,9 +571,9 @@ pub(crate) async fn upcoming_invoice(
     .iter()
     .any(|key| !parameters[*key].is_null());
 
-    if !has_details && let Some(user_id) = user_id {
+    if !has_details && let Some(owner) = owner {
         let active = Subscription::query()
-            .filter(Subscription::user_id.eq(user_id) & Subscription::where_active())
+            .filter(owner & Subscription::where_active())
             .order_by(Subscription::created_at.desc())
             .first()
             .await?;

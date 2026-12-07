@@ -66,7 +66,7 @@ use serde_json::Value;
 
 pub use crate::balance::CustomerBalanceTransaction;
 pub use crate::billable::{
-    Billable, BillableColumns, BillableText, BillingColumns, BillingColumnsMut, DefaultPaymentMethod,
+    Billable, BillableColumns, BillableKey, BillableText, BillingColumns, BillingColumnsMut, DefaultPaymentMethod,
     SubscriptionTarget,
 };
 pub use crate::checkout::{Checkout, CheckoutBuilder, LineItems};

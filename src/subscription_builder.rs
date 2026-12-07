@@ -1,6 +1,5 @@
 //! Building new subscriptions, the counterpart of `Laravel\Cashier\SubscriptionBuilder`.
 
-use laravel::model::create;
 use laravel::time::{SignedDuration, Timestamp};
 use serde_json::{Map, Value, json};
 
@@ -9,7 +8,7 @@ use crate::checkout::{Checkout, CheckoutBuilder, tax_address};
 use crate::errors::InvalidArgument;
 use crate::invoice::automatic_tax;
 use crate::stripe::{merge, merge_recursive};
-use crate::subscription::{Subscription, now};
+use crate::subscription::{NewSubscription, Subscription, now};
 use crate::update::{Behavior, DEFAULT_INCOMPLETE, PRORATE, handle_payment_failure, meter_of};
 use crate::{Cashier, text};
 
@@ -331,7 +330,7 @@ impl<'a, B: Billable> SubscriptionBuilder<'a, B> {
         let stripe_id = text(stripe_subscription, "id").unwrap_or_default().to_owned();
 
         if let Some(existing) = Subscription::query()
-            .filter(Subscription::user_id.eq(self.owner.billable_key()) & Subscription::stripe_id.eq(&stripe_id))
+            .filter(Subscription::where_owned_by(&*self.owner) & Subscription::stripe_id.eq(&stripe_id))
             .with(Subscription::items)
             .first()
             .await?
@@ -346,7 +345,6 @@ impl<'a, B: Billable> SubscriptionBuilder<'a, B> {
         let single = items.len() == 1;
         let first = items.first().cloned().unwrap_or(Value::Null);
 
-        let user_id = self.owner.billable_key();
         let r#type = self.kind.clone();
         let stripe_status = text(stripe_subscription, "status").unwrap_or_default().to_owned();
         let stripe_price = if single {
@@ -357,16 +355,16 @@ impl<'a, B: Billable> SubscriptionBuilder<'a, B> {
         let quantity = if single { first["quantity"].as_i64() } else { None };
         let trial_ends_at = if self.skip_trial { None } else { self.trial_expires };
 
-        let mut subscription = create!(Subscription {
-            user_id,
+        let mut subscription = NewSubscription {
             r#type,
             stripe_id,
             stripe_status,
             stripe_price,
             quantity,
             trial_ends_at,
-            ends_at: None::<Timestamp>,
-        })
+            ends_at: None,
+        }
+        .create_for(&*self.owner)
         .await?;
 
         for item in &items {

@@ -1,11 +1,11 @@
 //! The `Subscription` model, the counterpart of `Laravel\Cashier\Subscription`.
 
-use laravel::db::Condition;
-use laravel::model::{HasMany, model};
+use laravel::db::{Condition, Values, col};
+use laravel::model::{Created, HasMany, Model, model};
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
-use crate::billable::Billable;
+use crate::billable::{Billable, table};
 use crate::errors::{IncompletePayment, InvalidArgument, StripeError};
 use crate::invoice::Invoice;
 use crate::payment::Payment;
@@ -42,12 +42,15 @@ impl SubscriptionStatus {
 /// Cashier loads a subscription's [`items`](Self::items) whenever it returns one, like PHP's
 /// `$with = ['items']`. Methods that read the items, such as [`has_price`](Self::has_price),
 /// need them loaded.
+///
+/// The key of the billable model that owns the subscription is in the
+/// [`FOREIGN_KEY`](Billable::FOREIGN_KEY) column, `user_id` by default. Its name and type depend
+/// on the billable model, so it isn't a field: load the owner with [`owner`](Self::owner), and an
+/// owner's subscriptions with [`Billable::subscriptions`].
 #[model]
 pub struct Subscription {
     /// The key.
     pub id: i64,
-    /// The key of the billable model that owns the subscription.
-    pub user_id: i64,
     /// The subscription's type, such as `default`.
     #[column("type")]
     pub r#type: String,
@@ -245,6 +248,56 @@ impl Subscription {
     }
 }
 
+/// The billable model that owns the subscription.
+impl Subscription {
+    /// The condition for the subscriptions of `owner`, PHP's `$owner->subscriptions()`.
+    pub(crate) fn where_owned_by<B: Billable>(owner: &B) -> Condition {
+        col(format!("{}.{}", Subscription::META.table, B::FOREIGN_KEY)).eq(owner.billable_key())
+    }
+}
+
+/// A subscription to insert for its owner with [`create_for`](Self::create_for).
+pub(crate) struct NewSubscription {
+    pub r#type: String,
+    pub stripe_id: String,
+    pub stripe_status: String,
+    pub stripe_price: Option<String>,
+    pub quantity: Option<i64>,
+    pub trial_ends_at: Option<Timestamp>,
+    pub ends_at: Option<Timestamp>,
+}
+
+impl NewSubscription {
+    /// Insert the subscription with `owner`'s key in the owner's
+    /// [`FOREIGN_KEY`](Billable::FOREIGN_KEY) column, then dispatch `Created` as `create!` does.
+    ///
+    /// `create!` only writes the model's fields, and the owner's column isn't one.
+    pub(crate) async fn create_for<B: Billable>(self, owner: &B) -> laravel::Result<Subscription> {
+        let stamp = now();
+        let values = Values::new()
+            .set(B::FOREIGN_KEY, owner.billable_key())
+            .set(Subscription::r#type.name(), self.r#type)
+            .set(Subscription::stripe_id.name(), self.stripe_id)
+            .set(Subscription::stripe_status.name(), self.stripe_status)
+            .set(Subscription::stripe_price.name(), self.stripe_price)
+            .set(Subscription::quantity.name(), self.quantity)
+            .set(Subscription::trial_ends_at.name(), self.trial_ends_at)
+            .set(Subscription::ends_at.name(), self.ends_at)
+            .set(Subscription::created_at.name(), stamp)
+            .set(Subscription::updated_at.name(), stamp);
+        let id = table::<Subscription>()
+            .insert_get_id(values, Subscription::META.key.name())
+            .await?;
+
+        let subscription = Subscription::find_or_fail(id).await?;
+        laravel::event::dispatch(Created {
+            model: subscription.clone(),
+        })
+        .await?;
+        Ok(subscription)
+    }
+}
+
 /// Reading the subscription from Stripe.
 impl Subscription {
     /// The Stripe subscription, with the given fields expanded.
@@ -266,7 +319,7 @@ impl Subscription {
 
     /// The billable model that owns the subscription.
     pub async fn owner<B: Billable>(&self) -> laravel::Result<B> {
-        crate::billable::find_by_key::<B>(self.user_id).await?.ok_or_else(|| {
+        crate::billable::find_owner::<B>(self.id).await?.ok_or_else(|| {
             laravel::abort_with(
                 404,
                 format!("The owner of subscription `{}` doesn't exist.", self.stripe_id),
@@ -276,12 +329,7 @@ impl Subscription {
 
     /// The Stripe customer ID of the subscription's owner.
     pub(crate) async fn owner_stripe_id(&self) -> laravel::Result<String> {
-        crate::provider::owner_stripe_id(self.user_id).await?.ok_or_else(|| {
-            crate::errors::InvalidCustomer {
-                model: "The subscription's owner".into(),
-            }
-            .into()
-        })
+        crate::provider::owner_details(self.id).await?.customer()
     }
 
     /// Reload the subscription's items from the database.
@@ -409,9 +457,10 @@ impl Subscription {
             return Ok(None);
         }
 
-        let customer = self.owner_stripe_id().await?;
+        let owner = crate::provider::owner_details(self.id).await?;
+        let customer = owner.customer()?;
         let parameters = crate::stripe::merge(json!({ "subscription": self.stripe_id }), options);
-        crate::invoice::upcoming_invoice(&customer, Some(self.user_id), parameters).await
+        crate::invoice::upcoming_invoice(&customer, owner.subscriptions, parameters).await
     }
 
     /// The subscription's invoices, only paid ones unless `include_pending`.
