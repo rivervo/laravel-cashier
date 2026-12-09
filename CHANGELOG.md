@@ -4,6 +4,10 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.5.0 — 2026-12-09
+
+- Requires laravel-rust 0.3 (unified database API without sqlx; CSRF token mismatches answer `403`). The package's migrations now take `laravel::db::Transaction`, so applications on laravel-rust 0.2 stay on the previous release.
+
 ## 0.4.0 — 2026-12-07
 
 - Any model may be billable, whatever type its key is (an integer, a `String`, a `Uuid`, or a `Ulid`), like PHP's `Cashier::useCustomerModel`. `Billable::FOREIGN_KEY` names the `subscriptions` column that holds the model's key, `user_id` by default, and `BillableColumns::billable_key` returns the model's key type (`BillableKey<Self>`), so implementations that return `i64` for an `i64` key still compile.

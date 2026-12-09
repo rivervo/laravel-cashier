@@ -190,7 +190,7 @@ async fn the_migrations_add_the_billable_columns_and_tables(app: Application) ->
     ] {
         let sql = format!("select {} from {table}", columns.join(", "));
         db::default_connection()?
-            .query(db::sqlx::AssertSqlSafe(sql))
+            .query(db::AssertSqlSafe(sql))
             .statement()
             .await?;
     }
