@@ -88,6 +88,18 @@ pub(crate) fn unix_field(object: &Value, key: &str) -> Option<Timestamp> {
     object.get(key).and_then(Value::as_i64).and_then(from_unix)
 }
 
+/// The latest `current_period_end` across a Stripe subscription's items, falling back to the
+/// subscription-level field from older Stripe API versions.
+pub(crate) fn period_end_from_stripe(subscription: &Value) -> Option<Timestamp> {
+    subscription["items"]["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| unix_field(item, "current_period_end"))
+        .max()
+        .or_else(|| unix_field(subscription, "current_period_end"))
+}
+
 /// Status checks and scopes.
 impl Subscription {
     /// Whether the subscription has several prices.
