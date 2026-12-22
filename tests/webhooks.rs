@@ -427,3 +427,67 @@ async fn the_webhook_route_follows_the_configured_path() -> laravel::Result<()> 
         .assert_status(404);
     Ok(())
 }
+
+#[laravel::test(app = common::create)]
+async fn subscription_updated_cancel_at_period_end_reads_period_end_from_payload(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = common::user(Some("cus_cancel_period")).await?;
+    let created = event(
+        "customer.subscription.created",
+        subscription_object(
+            "cus_cancel_period",
+            "sub_cancel_period",
+            json!([item("si_old", "price_old", "prod_old", Some(1))]),
+        ),
+    );
+    post(&app, &created, None).await.assert_ok();
+
+    let http = client::fake();
+
+    let mut item_a = item("si_new_a", "price_a", "prod_a", Some(1));
+    item_a["current_period_end"] = json!(1_920_000_000);
+    let mut item_b = item("si_new_b", "price_b", "prod_b", Some(1));
+    item_b["current_period_end"] = json!(1_950_000_000);
+
+    let mut object = subscription_object("cus_cancel_period", "sub_cancel_period", json!([item_a, item_b]));
+    object["cancel_at_period_end"] = json!(true);
+
+    post(&app, &event("customer.subscription.updated", object), None)
+        .await
+        .assert_ok();
+
+    let subscription = user.subscription("main").await?.unwrap();
+    assert_eq!(subscription.ends_at.map(|ends| ends.as_second()), Some(1_950_000_000));
+    assert!(subscription.on_grace_period());
+    assert!(subscription.canceled());
+    http.assert_nothing_sent();
+    Ok(())
+}
+
+#[laravel::test(app = common::create)]
+async fn subscription_updated_cancel_at_period_end_sets_ends_at_for_unknown_subscription(
+    app: Application,
+) -> laravel::Result<()> {
+    let user = common::user(Some("cus_unknown_cancel")).await?;
+    let http = client::fake();
+
+    let mut object = subscription_object(
+        "cus_unknown_cancel",
+        "sub_unknown_cancel",
+        json!([item("si_uc", "price_uc", "prod_uc", Some(1))]),
+    );
+    object["cancel_at_period_end"] = json!(true);
+    object["current_period_end"] = json!(1_930_000_000);
+
+    post(&app, &event("customer.subscription.updated", object), None)
+        .await
+        .assert_ok();
+
+    let subscription = user.subscription("main").await?.expect("the subscription is created");
+    assert_eq!(subscription.ends_at.map(|ends| ends.as_second()), Some(1_930_000_000));
+    assert!(subscription.on_grace_period());
+    assert!(subscription.canceled());
+    http.assert_nothing_sent();
+    Ok(())
+}

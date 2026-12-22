@@ -709,7 +709,10 @@ impl<'a> SubscriptionChanges<'a> {
         let ends_at = if self.on_trial() {
             self.trial_ends_at()
         } else {
-            self.subscription.current_period_end().await?
+            match crate::subscription::period_end_from_stripe(&stripe_subscription) {
+                Some(end) => Some(end),
+                None => self.subscription.current_period_end().await?,
+            }
         };
 
         let status = text(&stripe_subscription, "status").map(str::to_owned);

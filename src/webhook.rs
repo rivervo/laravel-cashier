@@ -407,9 +407,12 @@ async fn subscription_updated<B: Billable>(payload: &Value, options: &WebhookOpt
         if on_trial {
             trial_ends_at
         } else {
-            match &existing {
-                Some(subscription) => subscription.current_period_end().await?,
-                None => None,
+            match crate::subscription::period_end_from_stripe(data) {
+                Some(end) => Some(end),
+                None => match &existing {
+                    Some(subscription) => subscription.current_period_end().await?,
+                    None => None,
+                },
             }
         }
     } else if let Some(at) = data["cancel_at"].as_i64().or_else(|| data["canceled_at"].as_i64()) {
