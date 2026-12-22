@@ -4,6 +4,10 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+## 0.6.1 — 2026-12-22
+
+- A `customer.subscription.updated` webhook with `cancel_at_period_end` takes the period end from its own payload (the latest `current_period_end` of its items, or the subscription's on older Stripe API versions) instead of asking Stripe about the subscription's stored items. That lookup failed when an item was swapped in the same update, and left `ends_at` empty for a subscription the webhook created. `SubscriptionChanges::cancel` reads it from Stripe's answer the same way. Thanks @keithgulbro, #4.
+
 ## 0.6.0 — 2026-12-17
 
 - Requires laravel-rust 0.4 (`laravel-rust = "0.4"`; array choices in validation rules, `load_where` on models, a lowercase `Ulid` type). The crate's own code needed no changes. Support laravel-rust 0.4, thanks @MElkmeshi, #3.
