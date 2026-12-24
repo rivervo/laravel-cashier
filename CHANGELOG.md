@@ -4,6 +4,8 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
+- Requires laravel-rust 0.5 (`laravel-rust = "0.5"`). The crate uses none of the APIs 0.5 changed, so its code doesn't change. Applications on laravel-rust 0.4 keep using 0.6.x. 0.5 runs a query once more when the database connection drops, writes included. `subscriptions.stripe_id` and `subscription_items.stripe_id` are unique, so a webhook's insert that is retried fails instead of writing a second row. Applications follow the [laravel-rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.5.0/docs/upgrade.md).
+
 ## 0.6.1 — 2026-12-22
 
 - A `customer.subscription.updated` webhook with `cancel_at_period_end` takes the period end from its own payload (the latest `current_period_end` of its items, or the subscription's on older Stripe API versions) instead of asking Stripe about the subscription's stored items. That lookup failed when an item was swapped in the same update, and left `ends_at` empty for a subscription the webhook created. `SubscriptionChanges::cancel` reads it from Stripe's answer the same way. Thanks @keithgulbro, #4.
