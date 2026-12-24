@@ -4,7 +4,10 @@ All notable changes to this package are documented here. The format follows [Kee
 
 ## Unreleased
 
-- Requires laravel-rust 0.5 (`laravel-rust = "0.5"`). The crate uses none of the APIs 0.5 changed, so its code doesn't change. Applications on laravel-rust 0.4 keep using 0.6.x. 0.5 runs a query once more when the database connection drops, writes included. `subscriptions.stripe_id` and `subscription_items.stripe_id` are unique, so a webhook's insert that is retried fails instead of writing a second row. Applications follow the [laravel-rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.5.0/docs/upgrade.md).
+## 0.7.0 — 2026-12-24
+
+- Requires laravel-rust 0.5 (`laravel-rust = "0.5"`). The crate uses none of the APIs 0.5 changed, so its code doesn't change. Applications on laravel-rust 0.4 keep using 0.6.x. 0.5 runs a query once more when the database connection drops, writes included. `subscriptions.stripe_id` and `subscription_items.stripe_id` are unique, so a webhook's insert that is retried fails instead of writing a second row. Support for laravel-rust 0.5 by @tpharaoh (#5). Applications follow the [laravel-rust upgrade guide](https://github.com/laravel/rust-framework/blob/v0.5.0/docs/upgrade.md).
+- Dependencies: printpdf 0.14 for the `pdf` feature (#6).
 
 ## 0.6.1 — 2026-12-22
 
